@@ -89,14 +89,18 @@ type QuestionAnswerChoice = {
 	label: string;
 	answer: string;
 	timestampMs: number;
+	/** Entry the answer ends at; undefined when the answer came from another session. */
+	entryId?: string;
 };
 
 type PickerChoice<T> = {
 	label: string;
 	value: T;
+	entryId?: string;
 };
 
 type MessageEntryLike = {
+	id?: string;
 	type?: string;
 	timestamp?: string;
 	message?: AnyMessage;
@@ -112,9 +116,9 @@ function latestAssistantTextFromSessionFile(sessionFile: string): string | undef
 	return latestAssistantText(messages);
 }
 
-function questionAnswerChoicesFromEntries(entries: MessageEntryLike[], session: SessionInfo | undefined, currentSessionFile: string | undefined, includeCwd: boolean): QuestionAnswerChoice[] {
+export function questionAnswerChoicesFromEntries(entries: MessageEntryLike[], session: SessionInfo | undefined, currentSessionFile: string | undefined, includeCwd: boolean): QuestionAnswerChoice[] {
 	const choices: QuestionAnswerChoice[] = [];
-	let pending: { question: string; answer?: string; timestamp?: string } | undefined;
+	let pending: { question: string; answer?: string; timestamp?: string; entryId?: string } | undefined;
 
 	function flushPending() {
 		if (!pending?.question || !pending.answer) return;
@@ -125,7 +129,7 @@ function questionAnswerChoicesFromEntries(entries: MessageEntryLike[], session: 
 		// Only label the row with the session for entries from OTHER sessions (cross-session
 		// browse). For the current session it's redundant — and when the session is unnamed it
 		// falls back to the first message (itself a question), so a single row reads as two.
-		const isCurrentSession = currentSessionFile !== undefined && session?.path === currentSessionFile;
+		const isCurrentSession = currentSessionFile !== undefined && (session === undefined || session.path === currentSessionFile);
 		const sessionTitle = isCurrentSession ? "" : (session?.name || session?.firstMessage || "Current session").replace(/\s+/g, " ").trim();
 		const shortSessionTitle = visibleWidth(sessionTitle) > 48 ? truncateToWidth(sessionTitle, 48, "…") : sessionTitle;
 		const current = isCurrentSession ? " · current" : "";
@@ -134,6 +138,9 @@ function questionAnswerChoicesFromEntries(entries: MessageEntryLike[], session: 
 			label: `${String(index).padStart(2, "0")}. ${question} · ${when}${shortSessionTitle ? ` · ${shortSessionTitle}` : ""}${current}${cwd}`,
 			answer: pending.answer,
 			timestampMs: pending.timestamp ? new Date(pending.timestamp).getTime() : (session?.modified.getTime() ?? 0),
+			// Only the current session's ids are addressable here; ids from another
+			// session file would point at nothing in this tree.
+			entryId: isCurrentSession ? pending.entryId : undefined,
 		});
 	}
 
@@ -149,7 +156,10 @@ function questionAnswerChoicesFromEntries(entries: MessageEntryLike[], session: 
 
 		if (message?.role === "assistant" && pending) {
 			const answer = textFromContent(message.content).trim();
-			if (answer) pending.answer = answer;
+			if (answer) {
+				pending.answer = answer;
+				pending.entryId = entry.id;
+			}
 		}
 	}
 
@@ -579,6 +589,12 @@ async function pickHistoryChoice<T>(ctx: ExtensionContext, title: string, choice
 type PagerPage = {
 	title: string;
 	getText: () => string;
+	/**
+	 * Entry this page's text ends at. A follow-up asked while reading the page is
+	 * attached to it, so it lands under that answer instead of the branch tip.
+	 * Unset for pages that do not point into this session's tree.
+	 */
+	entryId?: string;
 };
 
 /**
@@ -643,7 +659,7 @@ export class LatestOutputPager implements Component {
 		initialIndex: number,
 		private readonly theme: ExtensionContext["ui"]["theme"],
 		private readonly done: () => void,
-		private readonly ask?: (question: string) => Promise<void>,
+		private readonly ask?: (question: string, entryId?: string) => Promise<string | undefined>,
 		private readonly requestRender: () => void = () => {},
 	) {
 		this.index = Math.max(0, Math.min(initialIndex, pages.length - 1));
@@ -854,11 +870,19 @@ export class LatestOutputPager implements Component {
 		this.closeAsk();
 		if (!question || !this.ask) return;
 		this.helpStatus = "Question sent — waiting for the answer (it lands one page left)";
-		void this.ask(question).catch((error) => {
-			this.helpStatus = `Send failed: ${error instanceof Error ? error.message : String(error)}`;
-			this.invalidate();
-			this.requestRender();
-		});
+		void this.ask(question, this.pages[this.index]?.entryId).then(
+			(note) => {
+				if (!note) return;
+				this.helpStatus = note;
+				this.invalidate();
+				this.requestRender();
+			},
+			(error) => {
+				this.helpStatus = `Send failed: ${error instanceof Error ? error.message : String(error)}`;
+				this.invalidate();
+				this.requestRender();
+			},
+		);
 	}
 
 	private performSearch(backward: boolean): void {
@@ -1006,9 +1030,13 @@ let openOverlays = 0;
 // Set while a pager that accepts live page inserts is open (see agent_end).
 let livePager: ((page: PagerPage) => void) | undefined;
 // Set by the extension so a follow-up typed inside the pager can reach the agent.
-let askAgent: ((question: string, ctx: ExtensionContext) => Promise<void>) | undefined;
+// Resolves to a note for the pager's status line when the question could not be
+// attached to the page it was asked from.
+export let askAgent:
+	| ((question: string, entryId: string | undefined, ctx: ExtensionContext) => Promise<string | undefined>)
+	| undefined;
 
-async function showPager(ctx: ExtensionContext, pages: PagerPage[], initialIndex = 0): Promise<void> {
+export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initialIndex = 0): Promise<void> {
 	if (ctx.mode !== "tui") {
 		ctx.ui.notify("Latest output pager is only available in the interactive TUI", "warning");
 		return;
@@ -1016,7 +1044,7 @@ async function showPager(ctx: ExtensionContext, pages: PagerPage[], initialIndex
 	if (pages.length === 0) return;
 
 	let liveTarget: ((page: PagerPage) => void) | undefined;
-	const ask = askAgent ? (question: string) => askAgent!(question, ctx) : undefined;
+	const ask = askAgent ? (question: string, entryId?: string) => askAgent!(question, entryId, ctx) : undefined;
 	openOverlays++;
 	debugLog(`showPager pages=${pages.length} index=${initialIndex}`);
 	try {
@@ -1067,9 +1095,28 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 	// pi.sendUserMessage is fire-and-forget (it routes failures to the extension
 	// error channel), so a rejection cannot reach the pager. Check the one thing
 	// we can see up front instead of leaving the user on a "waiting" line forever.
-	askAgent = async (question, ctx) => {
+	//
+	// A question asked while reading an older page belongs to that page's answer,
+	// not to the branch tip: moving the leaf there first makes the message a child
+	// of that entry, so /utree shows it under the answer it is about. Only a
+	// command context can navigate — the pager also opens from shortcuts and from
+	// agent_end — and only when idle; say so in the status line when it is not
+	// possible, and never drop the question.
+	askAgent = async (question, entryId, ctx) => {
 		if (!ctx.model) throw new Error("no model is selected, so nothing can answer");
+		const navigate = (ctx as Partial<ExtensionCommandContext>).navigateTree?.bind(ctx);
+		const leafId = ctx.sessionManager.getLeafId();
+		const anchor = entryId && entryId !== leafId && ctx.isIdle() ? navigate : undefined;
+		let note: string | undefined;
+		if (entryId && entryId !== leafId) {
+			if (!anchor) {
+				note = "Question sent — appended at the end of the branch, not under this page (it cannot move the tree)";
+			} else if ((await anchor(entryId, { summarize: false }).catch(() => ({ cancelled: true }))).cancelled) {
+				note = "Question sent — could not attach it to this page, so it went to the end of the branch";
+			}
+		}
 		pi.sendUserMessage(question, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
+		return note;
 	};
 
 	function shouldAutoOpen(text: string): boolean {
@@ -1217,6 +1264,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		const pickerChoices: PickerChoice<string>[] = choices.map((choice, index) => ({
 			label: choice.label.replace(/^\s*\d+\./, `${String(index + 1).padStart(2, "0")}.`),
 			value: choice.answer,
+			entryId: choice.entryId,
 		}));
 
 		const selected = await pickHistoryChoice(ctx, includeAllProjects ? "Pick one of your questions from any project" : "Pick one of your questions", pickerChoices);
@@ -1226,6 +1274,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		const pages: PagerPage[] = pickerChoices.map((choice) => ({
 			title: choice.label,
 			getText: () => choice.value,
+			entryId: choice.entryId,
 		}));
 
 		await showPager(ctx, pages, selectedIndex);
@@ -1275,6 +1324,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		return choices.map((choice, index) => ({
 			label: choice.label.replace(/^\s*\d+\./, `${String(index + 1).padStart(2, "0")}.`),
 			value: choice.answer,
+			entryId: choice.entryId,
 		}));
 	};
 
@@ -1288,7 +1338,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 			try {
 				const choices = await currentSessionPickerChoices(ctx);
 				if (choices && choices.length > 0) {
-					const historyPages = choices.map((choice) => ({ title: choice.label, getText: () => choice.value }));
+					const historyPages = choices.map((choice) => ({ title: choice.label, getText: () => choice.value, entryId: choice.entryId }));
 					// If the session file already flushed this answer it is index 0;
 					// otherwise prepend the in-memory latest response so page 0 is always current.
 					pages = choices[0].value.trim() === text.trim()
@@ -1313,6 +1363,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		const pages: PagerPage[] = pickerChoices.map((choice) => ({
 			title: choice.label,
 			getText: () => choice.value,
+			entryId: choice.entryId,
 		}));
 
 		await showPager(ctx, pages, selectedIndex);
@@ -1367,6 +1418,26 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		},
 	});
 
+	// The picker+pager pair lives in a command so the shortcut can reach it
+	// through the command dispatcher: a shortcut ctx has no navigateTree, so a
+	// follow-up asked from a pager it opened could never be attached to the page
+	// it was asked from. Commands get a ctx that can navigate.
+	pi.registerCommand("latest-output-answers", {
+		description: "Open the current-session answers pager at the latest response (target of the Option+Cmd+Up shortcut)",
+		handler: async (_args: string, ctx: ExtensionCommandContext) => {
+			const pickerChoices = await currentSessionPickerChoices(ctx);
+			if (!pickerChoices) return;
+
+			const pages: PagerPage[] = pickerChoices.map((choice) => ({
+				title: choice.label,
+				getText: () => choice.value,
+				entryId: choice.entryId,
+			}));
+
+			await showPager(ctx, pages, 0);
+		},
+	});
+
 	// NOTE: registered as "ctrl+alt+up" because that's what Option+Cmd+Up
 	// actually decodes to in this environment: Ghostty (macos-option-as-alt,
 	// legacy CSI encoding, no kitty protocol through tmux) sends CSI 1;7A,
@@ -1374,16 +1445,10 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 	// with `cat -v` capture + matchesKey test, 2025-08-19.
 	pi.registerShortcut("ctrl+alt+up", {
 		description: "Browse current-session answers in the pager, starting from the latest response (press: Option+Cmd+Up)",
-		handler: async (ctx) => {
-			const pickerChoices = await currentSessionPickerChoices(ctx);
-			if (!pickerChoices) return;
-
-			const pages: PagerPage[] = pickerChoices.map((choice) => ({
-				title: choice.label,
-				getText: () => choice.value,
-			}));
-
-			await showPager(ctx, pages, 0);
+		// Dispatched, not opened directly: extension commands run with a
+		// command context, so the pager it opens can move the session leaf.
+		handler: async () => {
+			pi.sendUserMessage("/latest-output-answers", { expandPromptTemplates: true });
 		},
 	});
 }

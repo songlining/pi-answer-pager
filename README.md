@@ -31,6 +31,7 @@ Pin a release with `@v0.1.1` on the end, or install into a single project with `
 | `/latest-output` | Open the latest assistant output in the pager, with the rest of this session's questions and answers as pages |
 | `/latest-output-auto [on\|off]` | Toggle auto-opening the pager after a long reply (default: on) |
 | `/history-current-session` | Pick one of this session's questions, read its answer in the pager |
+| `/latest-output-answers` | Open this session's answers in the pager at the latest response; what the `Option+Cmd+Up` shortcut runs |
 | `/history-all-sessions [--all] [--sessions]` | Cross-session: pick a question from any session in this project (`--all` = every project, `--sessions` = pick a conversation instead of a question) |
 | `/answers`, `/ans` | Aliases for `/history-all-sessions` |
 
@@ -42,7 +43,7 @@ variant is `/history-current-session`.
 | Key | Action |
 | --- | --- |
 | `ctrl+shift+o` | Open the latest assistant output pager |
-| `ctrl+alt+up` | Open this session's answers in the pager, starting at the latest response |
+| `ctrl+alt+up` | Open this session's answers in the pager, starting at the latest response (runs `/latest-output-answers`) |
 
 The second one is registered as `ctrl+alt+up` on purpose. Through Ghostty
 (`macos-option-as-alt`) plus tmux there is no kitty keyboard protocol, so Option+Cmd+Up
@@ -82,6 +83,20 @@ The question is queued as a follow-up if a turn is still running. When the answe
 finishes it is inserted as the newest page, the page you were reading keeps its content
 and its number advances by one, and `←` shows the new answer — the status line says
 "New answer added — press ← to read it".
+
+If you asked while reading an older page, the question is attached to that page's answer:
+the pager moves the session leaf there first (no branch summary), so the message becomes a
+child of that entry and `/utree` shows it nested under the answer it is about, instead of at
+the bottom of the branch.
+
+The question falls back to the end of the branch, and the status line says so, when the pager
+cannot move the leaf: a turn was still running, or the pager was auto-opened after a turn
+without going through a command. Pages that come from another session file have no entry in
+this tree, so they always append at the tip.
+
+The `Option+Cmd+Up` shortcut opens the pager through the `/latest-output-answers` command
+rather than directly, so a follow-up asked from it can move the leaf too — a shortcut context
+has no `navigateTree`, a command context does.
 
 Notes:
 

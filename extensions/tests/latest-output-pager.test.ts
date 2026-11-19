@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionInfo } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
-import latestOutputPager, { LatestOutputPager, resolveViKey } from "../latest-output-pager";
+import latestOutputPager, { askAgent, LatestOutputPager, questionAnswerChoicesFromEntries, resolveViKey } from "../latest-output-pager";
 
 function makePager(paragraphs = 200) {
 	const text = Array.from({ length: paragraphs }, (_, i) => `line ${i}`).join("\n\n");
@@ -135,6 +135,7 @@ test("a opens the follow-up input; Enter sends it and the page stays put", () =>
 		() => {},
 		async (question) => {
 			sent.push(question);
+			return undefined;
 		},
 	);
 
@@ -165,6 +166,7 @@ test("escape cancels the follow-up input without sending", () => {
 		() => {},
 		async (question) => {
 			sent.push(question);
+			return undefined;
 		},
 	);
 
@@ -187,7 +189,7 @@ test("after the follow-up answer is inserted, it is one page left", () => {
 		0,
 		theme,
 		() => {},
-		async () => {},
+		async () => undefined,
 	);
 
 	pager.render(120);
@@ -242,6 +244,7 @@ test("a works on a page that failed to load", () => {
 		() => {},
 		async (question) => {
 			sent.push(question);
+			return undefined;
 		},
 	);
 
@@ -253,23 +256,49 @@ test("a works on a page that failed to load", () => {
 	expect(sent).toEqual(["x"]);
 });
 
+function dialogEntries() {
+	return [
+		{ id: "u1", type: "message", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "question one" } },
+		{ id: "a1", type: "message", timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", content: "answer one" } },
+	];
+}
+
+test("a current-session answer carries the entry it ends at, even before the session is listed", () => {
+	const fromCurrent = questionAnswerChoicesFromEntries(dialogEntries(), undefined, "/s.jsonl", false);
+	expect(fromCurrent).toHaveLength(1);
+	expect(fromCurrent[0].entryId).toBe("a1");
+	expect(fromCurrent[0].label).toContain(" · current");
+});
+
+test("an answer from another session file carries no entry id", () => {
+	const foreign = { path: "/other.jsonl", name: "other", modified: new Date(0) } as unknown as SessionInfo;
+	const choices = questionAnswerChoicesFromEntries(dialogEntries(), foreign, "/s.jsonl", false);
+	expect(choices).toHaveLength(1);
+	expect(choices[0].entryId).toBeUndefined();
+});
+
 // End-to-end wiring: the extension factory -> shortcut -> pager -> pi.sendUserMessage.
 function fakePi() {
 	const shortcuts = new Map<string, (ctx: unknown) => unknown>();
+	const commands = new Map<string, (args: string, ctx: unknown) => unknown>();
 	const events = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const sent: Array<{ text: string; options: unknown }> = [];
+	const order: string[] = [];
 	return {
 		pi: {
 			on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => events.set(name, handler),
-			registerCommand: () => {},
+			registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => unknown }) => commands.set(name, options.handler),
 			registerShortcut: (key: string, options: { handler: (ctx: unknown) => unknown }) => shortcuts.set(key, options.handler),
 			sendUserMessage: (text: string, options?: unknown) => {
 				sent.push({ text, options });
+				order.push(`send:${text}`);
 			},
 		},
 		shortcuts,
+		commands,
 		events,
 		sent,
+		order,
 	};
 }
 
@@ -303,7 +332,7 @@ test("wiring: the typed question reaches pi.sendUserMessage, idle or streaming",
 					return undefined;
 				},
 			},
-			sessionManager: { getSessionFile: () => undefined, getBranch: () => [] },
+			sessionManager: { getSessionFile: () => undefined, getBranch: () => [], getLeafId: () => null },
 		};
 		await shortcuts.get("ctrl+shift+o")!(fullCtx);
 		return component!;
@@ -331,6 +360,91 @@ test("wiring: the typed question reaches pi.sendUserMessage, idle or streaming",
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	expect(sent).toHaveLength(2); // rejected before reaching the agent
 	expect(modellessPager.render(120).join("\n")).toContain("Send failed: no model is selected");
+});
+
+test("wiring: Option+Cmd+Up dispatches the command, because only a command ctx can move the leaf", async () => {
+	const { pi, shortcuts, commands, sent } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	await shortcuts.get("ctrl+alt+up")!({
+		mode: "tui",
+		cwd: "/tmp",
+		isIdle: () => true,
+		ui: { notify: () => {}, custom: async () => {} },
+		sessionManager: { getSessionFile: () => undefined, getBranch: () => [], getLeafId: () => null },
+	});
+
+	// The shortcut must dispatch, not open the pager: a shortcut ctx cannot navigate
+	// the tree, so a follow-up asked from a pager it opened would lose its anchor.
+	expect(sent).toEqual([{ text: "/latest-output-answers", options: { expandPromptTemplates: true } }]);
+	// The dispatched name must be a command this extension actually registers,
+	// or pi would send the literal text to the model as a user message.
+	expect(typeof commands.get(sent[0].text.slice(1))).toBe("function");
+});
+
+test("a follow-up is sent with the entry its page ends at", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const asks: Array<{ question: string; entryId?: string }> = [];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[
+			{ title: "01. first", getText: () => "first answer", entryId: "e1" },
+			{ title: "02. second", getText: () => "second answer", entryId: "e2" },
+		],
+		0,
+		theme,
+		() => {},
+		async (question, entryId) => {
+			asks.push({ question, entryId });
+			return undefined;
+		},
+	);
+
+	pager.handleInput("a");
+	for (const char of "why") pager.handleInput(char);
+	pager.handleInput("\r");
+	expect(asks).toEqual([{ question: "why", entryId: "e1" }]);
+});
+
+test("asking from an older page moves the leaf there so /utree nests the question under that answer", async () => {
+	const { pi, sent, order } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	const navigations: Array<{ id: string; options: unknown }> = [];
+	const ctx = {
+		model: { id: "m" },
+		isIdle: () => true,
+		sessionManager: { getLeafId: () => "tip" },
+		navigateTree: async (id: string, options: unknown) => {
+			navigations.push({ id, options });
+			order.push(`navigate:${id}`);
+			return { cancelled: false };
+		},
+	};
+
+	expect(await askAgent!("why?", "older-answer", ctx as never)).toBeUndefined();
+	expect(navigations).toEqual([{ id: "older-answer", options: { summarize: false } }]);
+	expect(order).toEqual(["navigate:older-answer", "send:why?"]); // navigate first, then send
+	expect(sent).toEqual([{ text: "why?", options: undefined }]);
+
+	// The newest answer is already the tip: no navigation, the question just appends.
+	navigations.length = 0;
+	await askAgent!("again", "tip", ctx as never);
+	expect(navigations).toEqual([]);
+	expect(sent[1]).toEqual({ text: "again", options: undefined });
+
+	// A turn still running cannot navigate: queued at the tip, and said so.
+	expect(await askAgent!("busy", "older-answer", { ...ctx, isIdle: () => false } as never)).toContain("end of the branch");
+	expect(navigations).toEqual([]);
+
+	// A shortcut-opened pager has no navigateTree: the question still goes out.
+	expect(await askAgent!("elsewhere", "older-answer", { ...ctx, navigateTree: undefined } as never)).toContain("end of the branch");
+	expect(sent.map((entry) => entry.text)).toEqual(["why?", "again", "busy", "elsewhere"]);
+
+	// A navigation that fails, or that a handler vetoes, must not swallow the question.
+	expect(await askAgent!("still here", "gone", { ...ctx, navigateTree: async () => Promise.reject(new Error("boom")) } as never)).toContain("end of the branch");
+	expect(await askAgent!("vetoed", "gone", { ...ctx, navigateTree: async () => ({ cancelled: true }) } as never)).toContain("end of the branch");
+	expect(sent.map((entry) => entry.text)).toEqual(["why?", "again", "busy", "elsewhere", "still here", "vetoed"]);
 });
 
 test("the terminal sequences the pager binds actually decode", () => {
