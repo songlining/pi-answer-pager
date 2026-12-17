@@ -158,9 +158,10 @@ OTP prompt: bump the version, commit, then tag and push.
 git tag v0.4.1 && git push origin v0.4.1
 ```
 
-The `publish` workflow runs typecheck + tests and publishes from the tag. The npm trust
-relationship is bound to this repo, the `publish.yml` workflow file, and the
-`v*` tag trigger.
+The `publish` workflow runs typecheck + tests, checks the tag matches the `package.json`
+version, and publishes from the tag. The npm trust relationship is bound to this repo and
+the `publish.yml` workflow file; the workflow's own trigger restricts releases to `v*`
+tags.
 
 ## Development
 
