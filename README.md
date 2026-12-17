@@ -28,7 +28,7 @@ Or install straight from git:
 pi install git:github.com/songlining/pi-latest-output-pager
 ```
 
-Pin a release with `@v0.4.0` on the end, or install into a single project with `-l`.
+Pin a release with `@v0.4.1` on the end, or install into a single project with `-l`.
 On npm the package is tagged `pi-package`, so it is listed in the [Pi package gallery](https://pi.dev/packages).
 
 ## Commands
@@ -150,13 +150,17 @@ runs in the background, its answer arriving as the last page.
 
 ## Publishing
 
-Releases go to npm, which is what makes the package show up in the Pi package gallery:
+Releases go to npm, which is what makes the package show up in the Pi package gallery.
+Publishing uses npm trusted publishing (OIDC) from GitHub Actions, so there is no token or
+OTP prompt: bump the version, commit, then tag and push.
 
 ```bash
-npm login              # if the registry token is missing or expired
-npm publish            # runs typecheck + tests via prepublishOnly
-git tag v0.4.0 && git push --tags
+git tag v0.4.1 && git push origin v0.4.1
 ```
+
+The `publish` workflow runs typecheck + tests and publishes from the tag. The npm trust
+relationship is bound to this repo, the `publish.yml` workflow file, and the
+`v*` tag trigger.
 
 ## Development
 

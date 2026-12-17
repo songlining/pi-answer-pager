@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 - 2026-12-17
+
+- Publish to npm via trusted publishing (OIDC) from GitHub Actions on `v*` tags.
+
 ## 0.4.0 - 2026-12-17
 
 - `/latest-output --leaf` opens the pager at the `/utree` leaf you are on; the
