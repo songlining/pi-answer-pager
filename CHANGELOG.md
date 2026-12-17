@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.3.0 - 2026-12-17
+
+- Pages follow `/utree` reading order; `←`/`→` walk through the session's history.
+- A new answer is appended as the last page while you read, and the page in front of you
+  keeps its content and number.
+- `e` expands the question header to the full question; `Esc` collapses it again.
+- The auto-opened pager no longer holds the turn boundary, so a follow-up asked inside it
+  starts without quitting the pager.
+
+## 0.2.0 - 2026-11-19
+
+- Follow-up questions asked from an older page land under the answer they were asked from.
+
+## 0.1.1 - 2026-11-13
+
+- Clipboard copy hardening, prune an unused cache field, tighten docs and CI.
+
+## 0.1.0 - 2026-11-13
+
+- First release: less-like pager for assistant output with follow-up questions.

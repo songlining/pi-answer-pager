@@ -19,10 +19,17 @@ you are reading.
 ## Install
 
 ```bash
+pi install npm:pi-latest-output-pager
+```
+
+Or install straight from git:
+
+```bash
 pi install git:github.com/songlining/pi-latest-output-pager
 ```
 
 Pin a release with `@v0.3.0` on the end, or install into a single project with `-l`.
+On npm the package is tagged `pi-package`, so it is listed in the [Pi package gallery](https://pi.dev/packages).
 
 ## Commands
 
@@ -141,6 +148,16 @@ The auto-opened pager is not awaited by the `agent_end` handler. An awaited over
 the agent run active, which would make a follow-up question asked inside the pager queue as
 a `followUp` and only start once you quit it; detached, the run settles and the question
 runs in the background, its answer arriving as the last page.
+
+## Publishing
+
+Releases go to npm, which is what makes the package show up in the Pi package gallery:
+
+```bash
+npm login              # if the registry token is missing or expired
+npm publish            # runs typecheck + tests via prepublishOnly
+git tag v0.3.0 && git push --tags
+```
 
 ## Development
 
