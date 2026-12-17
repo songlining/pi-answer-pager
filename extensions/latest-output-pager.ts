@@ -87,6 +87,8 @@ function formatSessionLabel(session: SessionInfo, index: number, currentSessionF
 
 type QuestionAnswerChoice = {
 	label: string;
+	/** The full question, untruncated, for the expanded header. */
+	question: string;
 	answer: string;
 	timestampMs: number;
 	/** Entry the answer ends at; undefined when the answer came from another session. */
@@ -97,6 +99,7 @@ type PickerChoice<T> = {
 	label: string;
 	value: T;
 	entryId?: string;
+	question?: string;
 };
 
 type MessageEntryLike = {
@@ -136,6 +139,7 @@ export function questionAnswerChoicesFromEntries(entries: MessageEntryLike[], se
 		const cwd = includeCwd && session?.cwd ? ` · ${session.cwd}` : "";
 		choices.push({
 			label: `${String(index).padStart(2, "0")}. ${question} · ${when}${shortSessionTitle ? ` · ${shortSessionTitle}` : ""}${current}${cwd}`,
+			question: pending.question,
 			answer: pending.answer,
 			timestampMs: pending.timestamp ? new Date(pending.timestamp).getTime() : (session?.modified.getTime() ?? 0),
 			// Only the current session's ids are addressable here; ids from another
@@ -171,6 +175,65 @@ function questionAnswerChoicesFromSessionFile(sessionInfo: SessionInfo, currentS
 	const session = SessionManager.open(sessionInfo.path);
 	const leafId = session.getLeafId() ?? undefined;
 	return questionAnswerChoicesFromEntries(session.getBranch(leafId) as MessageEntryLike[], sessionInfo, currentSessionFile, includeCwd);
+}
+
+type TreeNodeLike = {
+	entry: { id?: string; type?: string; message?: AnyMessage };
+	children: TreeNodeLike[];
+};
+
+type SessionTreeLike = {
+	getBranch(id?: string): MessageEntryLike[];
+	getTree(): TreeNodeLike[];
+};
+
+/** Conversation entries in /utree order: pre-order over the session tree. */
+function conversationEntriesPreOrder(nodes: readonly TreeNodeLike[], out: MessageEntryLike[] = []): MessageEntryLike[] {
+	// Iterative: pi's own getTree() is iterative because a long tool-heavy
+	// session can be thousands of entries deep.
+	const stack = [...nodes].reverse();
+	while (stack.length > 0) {
+		const node = stack.pop()!;
+		// Every message entry, text or not: an image-only prompt still has to
+		// close the question before it, or the next answer lands under a stale one.
+		if (node.entry.type === "message") out.push(node.entry as MessageEntryLike);
+		for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+	}
+	return out;
+}
+
+/**
+ * This session's question/answer pages in /utree reading order (oldest first,
+ * every branch included), plus the page for the leaf the user is on — the same
+ * node /utree selects — so the pager opens where they are and ← walks back
+ * through the history before it.
+ *
+ * The live session manager is the source on purpose. Reopening the session file
+ * resolves the leaf as the last line written, which after a tree navigation is
+ * an abandoned tip, and one root-to-leaf path drops every earlier branch.
+ */
+export function currentSessionPages(session: SessionTreeLike, currentSessionFile: string | undefined): { pages: QuestionAnswerChoice[]; index: number } {
+	const flat = conversationEntriesPreOrder(session.getTree());
+	const pages = questionAnswerChoicesFromEntries(flat, undefined, currentSessionFile, false);
+	const positions = new Map(flat.map((entry, position) => [entry.id, position]));
+
+	// Last answer or question on the live branch, as /utree's initial selection.
+	const branch = session.getBranch();
+	const anchor = [...branch].reverse().find((entry) => {
+		const role = entry.message?.role;
+		return (role === "user" || role === "assistant") && textFromContent(entry.message?.content).trim();
+	});
+	const anchorPosition = anchor ? positions.get(anchor.id ?? "") : undefined;
+	// No conversation entry on the live branch (fresh session, or the leaf was
+	// reset to before the first message): start at the beginning.
+	if (anchorPosition === undefined) return { pages, index: 0 };
+
+	let index = 0;
+	pages.forEach((page, position) => {
+		const end = positions.get(page.entryId ?? "");
+		if (end !== undefined && end <= anchorPosition) index = position;
+	});
+	return { pages, index };
 }
 
 function copyTextToClipboard(text: string): { ok: true; command: string } | { ok: false; error: string } {
@@ -328,7 +391,7 @@ function highlightAnsi(line: string, query: string): string {
 }
 
 class HistoryPicker<T> implements Component {
-	private selected = 0;
+	private selected: number;
 	private scroll = 0;
 	private searchActive = false;
 	private searchQuery = "";
@@ -346,7 +409,10 @@ class HistoryPicker<T> implements Component {
 		private readonly getRows: () => number,
 		private readonly theme: ExtensionContext["ui"]["theme"],
 		private readonly done: (choice: PickerChoice<T> | undefined) => void,
-	) {}
+		initialIndex = 0,
+	) {
+		this.selected = Math.max(0, Math.min(initialIndex, choices.length - 1));
+	}
 
 	handleInput(data: string): void {
 		const page = this.bodyHeight();
@@ -477,6 +543,7 @@ class HistoryPicker<T> implements Component {
 		const bodyHeight = this.bodyHeight();
 		// Label width available after the two-char cursor/indent prefix.
 		this.wrapWidth = Math.max(1, innerWidth - 2);
+		this.ensureVisible();
 		const layout = this.layout();
 		this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, layout.totalLines - bodyHeight)));
 
@@ -568,12 +635,12 @@ class HistoryPicker<T> implements Component {
 	}
 }
 
-async function pickHistoryChoice<T>(ctx: ExtensionContext, title: string, choices: PickerChoice<T>[]): Promise<PickerChoice<T> | undefined> {
+async function pickHistoryChoice<T>(ctx: ExtensionContext, title: string, choices: PickerChoice<T>[], initialIndex = 0): Promise<PickerChoice<T> | undefined> {
 	openOverlays++;
 	try {
 		// return await so the counter survives until the overlay closes.
 		return await ctx.ui.custom<PickerChoice<T> | undefined>((tui, theme, _keybindings, done) => {
-			return new HistoryPicker(title, choices, () => tui.terminal.rows, theme, done);
+			return new HistoryPicker(title, choices, () => tui.terminal.rows, theme, done, initialIndex);
 		}, {
 			overlay: true,
 			overlayOptions: {
@@ -588,6 +655,8 @@ async function pickHistoryChoice<T>(ctx: ExtensionContext, title: string, choice
 
 type PagerPage = {
 	title: string;
+	/** Full question, shown when the header is expanded with "e". */
+	question?: string;
 	getText: () => string;
 	/**
 	 * Entry this page's text ends at. A follow-up asked while reading the page is
@@ -626,8 +695,9 @@ export function resolveViKey(data: string, pending: string): ViKeyIntent | { pen
 	}
 }
 
-// Page titles are baked with their position when their list is built; the live
-// prepend in prependPage shifts positions, so renumber when rendering instead.
+// Page titles are baked with their position when their list is built; a live
+// insert (appendPage) shifts nothing, but the picker and live pages renumber
+// anyway so a title never shows a stale number.
 function renumberTitle(title: string, index: number): string {
 	return title.replace(/^(\s*)\d+\./, `$1${String(index + 1).padStart(2, "0")}.`);
 }
@@ -648,8 +718,10 @@ export class LatestOutputPager implements Component {
 	private pageText: string | undefined;
 	private pageStatus: string | undefined;
 	private titleWrapLines = 1;
+	// "e" expands the header to the full question; Esc collapses it again.
+	private questionExpanded = false;
 	// Follow-up question typed while reading: the block sits under the help line
-	// so the page being read never moves, and the reply lands one page left.
+	// so the page being read never moves, and the reply lands as the last page.
 	private asking = false;
 	private readonly askInput = new Input();
 
@@ -670,14 +742,13 @@ export class LatestOutputPager implements Component {
 
 	/**
 	 * Live update while the pager stays open (see the agent_end handler): a newer
-	 * answer becomes page 1 and the page being read keeps its content, its
-	 * position number just advancing by one.
+	 * answer is appended as the last page, so the page being read neither moves
+	 * nor changes its position number.
 	 */
-	prependPage(page: PagerPage): void {
-		this.pages.unshift(page);
-		this.index++;
+	appendPage(page: PagerPage): void {
+		this.pages.push(page);
 		this.invalidate();
-		this.helpStatus = "New answer added — press ← to read it";
+		this.helpStatus = "New answer added — press -> to read it";
 	}
 
 	handleInput(data: string): void {
@@ -711,8 +782,23 @@ export class LatestOutputPager implements Component {
 			return;
 		}
 
+		// An expanded question takes Esc for collapsing instead of quitting.
+		if (this.questionExpanded && matchesKey(data, Key.escape)) {
+			this.questionExpanded = false;
+			this.invalidate();
+			return;
+		}
+
 		if (data === "q" || matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
 			this.done();
+			return;
+		}
+
+		if (data === "e" && this.pageText && this.pages[this.index].question) {
+			this.questionExpanded = !this.questionExpanded;
+			this.pendingCount = "";
+			this.searchStatus = undefined;
+			this.invalidate();
 			return;
 		}
 
@@ -869,7 +955,7 @@ export class LatestOutputPager implements Component {
 		const question = value.trim();
 		this.closeAsk();
 		if (!question || !this.ask) return;
-		this.helpStatus = "Question sent — waiting for the answer (it lands one page left)";
+		this.helpStatus = "Question sent — waiting for the answer (it lands as the last page)";
 		void this.ask(question, this.pages[this.index]?.entryId).then(
 			(note) => {
 				if (!note) return;
@@ -916,7 +1002,13 @@ export class LatestOutputPager implements Component {
 		const border = this.theme.fg("border", "─".repeat(Math.max(0, safeWidth - 2)));
 		const multiPage = this.pages.length > 1;
 		const pageIndexStr = multiPage ? ` [${this.index + 1}/${this.pages.length}]` : "";
-		const titleText = this.pageText ? renumberTitle(this.pages[this.index].title, this.index) : (this.pageStatus ?? "No content");
+		const currentPage = this.pages[this.index];
+		const expandedQuestion = this.questionExpanded ? currentPage.question?.replace(/\s+/g, " ").trim() : undefined;
+		const titleText = this.pageText
+			? expandedQuestion
+				? `${String(this.index + 1).padStart(2, "0")}. ${expandedQuestion}`
+				: renumberTitle(currentPage.title, this.index)
+			: (this.pageStatus ?? "No content");
 
 		// Provisional sizing (before title wrap) so we can compute the suffix width.
 		const provisionalBody = Math.max(3, this.getRows() - 5 - (this.asking ? 1 : 0));
@@ -927,6 +1019,13 @@ export class LatestOutputPager implements Component {
 
 		// Wrap the title so a long question/session label is fully visible across lines.
 		const titleWrapped = wrapTextWithAnsi(titleText, maxTitleWidth);
+		// A pasted question can wrap past the screen; keep room for the help line,
+		// the separator, the 3-line body floor and the borders.
+		const maxTitleLines = Math.max(1, this.getRows() - 8 - (this.asking ? 1 : 0));
+		if (titleWrapped.length > maxTitleLines) {
+			titleWrapped[maxTitleLines - 1] = truncateToWidth(`${titleWrapped[maxTitleLines - 1]}…`, maxTitleWidth, "…");
+			titleWrapped.length = maxTitleLines;
+		}
 		this.titleWrapLines = titleWrapped.length;
 		const bodyHeight = Math.max(3, this.getRows() - 5 - (this.titleWrapLines - 1) - (this.asking ? 1 : 0));
 
@@ -938,7 +1037,7 @@ export class LatestOutputPager implements Component {
 		const navHints: string[] = [];
 		if (multiPage && this.index > 0) navHints.push("← prev conversation");
 		if (multiPage && this.index < this.pages.length - 1) navHints.push("-> next conversation");
-		const scrollHints = "Space/PgDn next • b/PgUp prev • Ctrl+D/U half page • j/k line • gg/1G top • G end • / ? search • n/N next/prev • a ask • c copy • q quit";
+		const scrollHints = "Space/PgDn next • b/PgUp prev • Ctrl+D/U half page • j/k line • gg/1G top • G end • / ? search • n/N next/prev • a ask • e question • c copy • q quit";
 		const baseHelp = navHints.length > 0 ? `${navHints.join(" • ")} • ${scrollHints}` : scrollHints;
 		const help = this.asking
 			? this.theme.fg("accent", "Ask a follow-up — Enter sends it without leaving the pager · Esc cancel")
@@ -993,6 +1092,7 @@ export class LatestOutputPager implements Component {
 
 	private loadCurrentPage(): void {
 		this.scroll = 0;
+		this.questionExpanded = false;
 		this.helpStatus = undefined;
 		this.cachedMarkdownLines = undefined;
 		try {
@@ -1059,9 +1159,9 @@ export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initi
 				() => tui.requestRender(),
 			);
 			// Every pager accepts live inserts: a follow-up asked from inside it, or a
-			// turn that finished while browsing history, becomes the page one step left.
+			// turn that finished while browsing history, becomes the last page.
 			livePager = liveTarget = (page) => {
-				component.prependPage(page);
+				component.appendPage(page);
 				tui.requestRender();
 			};
 			return component;
@@ -1084,6 +1184,7 @@ export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initi
 
 export default function latestOutputPager(pi: ExtensionAPI) {
 	let lastText: string | undefined;
+	let lastQuestion: string | undefined;
 	let autoOpen = true;
 	let lastRows: number | undefined;
 	let lastColumns: number | undefined;
@@ -1151,22 +1252,24 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		const text = latestAssistantText(event.messages as AnyMessage[]);
 		if (!text) return;
 		lastText = text;
+		const rawQuestion = latestUserQuestion(event.messages as AnyMessage[]);
+		lastQuestion = rawQuestion;
 		debugLog(`agent_end text=${text.length} autoOpen=${autoOpen} overlays=${openOverlays} live=${livePager ? "yes" : "no"}`);
 
 		// Don't replace what the user is already reading. While an overlay is open
 		// (e.g. browsing session history while this turn ran in the background),
-		// add the answer to the open pager as page 1 and leave the page being read
-		// on screen — its position number just advances by one. The text also
-		// lands in lastText, so /latest-output shows it once the pager is closed.
+		// append the answer as the last page and leave the page being read on
+		// screen. The text also lands in lastText, so /latest-output shows it once
+		// the pager is closed.
 		// This is independent of the auto-open setting: auto-open decides whether a
 		// pager opens by itself, not whether an open one gets the new answer.
 		if (openOverlays > 0) {
 			if (livePager) {
-				const rawQuestion = latestUserQuestion(event.messages as AnyMessage[]) ?? "Latest assistant output";
-				const question = visibleWidth(rawQuestion) > MAX_QUESTION_LABEL_WIDTH ? truncateToWidth(rawQuestion, MAX_QUESTION_LABEL_WIDTH, "…") : rawQuestion;
+				const question = (rawQuestion ?? "Latest assistant output").replace(/\s+/g, " ").trim();
+				const label = visibleWidth(question) > MAX_QUESTION_LABEL_WIDTH ? truncateToWidth(question, MAX_QUESTION_LABEL_WIDTH, "…") : question;
 				// The "01." is a placeholder; render renumbers pages by position.
-				livePager({ title: `01. ${question} · ${new Date().toLocaleString()} · current`, getText: () => text });
-				debugLog("inserted new answer as page 1");
+				livePager({ title: `01. ${label} · ${new Date().toLocaleString()} · current`, question: rawQuestion, getText: () => text });
+				debugLog("appended new answer as the last page");
 			}
 			return;
 		}
@@ -1182,20 +1285,27 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		if (hasActiveCodexGoal(ctx)) return;
 
 		if (!shouldAutoOpen(text)) return;
-		await showLatestResponsePager(ctx, text);
+		// Deliberately not awaited. An open overlay holds this agent_end handler,
+		// and the run stays active until it returns — so a question asked from the
+		// auto-opened pager would be queued as a follow-up and only start once the
+		// user quit the pager. Detached, the run settles and the question runs in
+		// the background, its answer arriving as the last page.
+		showLatestResponsePager(ctx, text, rawQuestion).catch((error) => {
+			debugLog(`auto-open failed: ${String(error)}`);
+			ctx.ui.notify(`Latest output pager failed to open: ${error instanceof Error ? error.message : String(error)}`, "error");
+		});
 	});
 
 	pi.registerCommand("latest-output", {
 		description: "Open the latest assistant output in a less-like pager",
 		handler: async (_args, ctx) => {
 			if (!lastText) {
-				const branchText = latestAssistantText(
-					ctx.sessionManager
-						.getBranch()
-						.filter((entry) => entry.type === "message")
-						.map((entry) => entry.message) as AnyMessage[],
-				);
-				lastText = branchText;
+				const branchMessages = ctx.sessionManager
+					.getBranch()
+					.filter((entry) => entry.type === "message")
+					.map((entry) => entry.message) as AnyMessage[];
+				lastText = latestAssistantText(branchMessages);
+				lastQuestion = latestUserQuestion(branchMessages);
 			}
 
 			if (!lastText) {
@@ -1204,7 +1314,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 			}
 
 			const outputText = lastText;
-			await showLatestResponsePager(ctx, outputText);
+			await showLatestResponsePager(ctx, outputText, lastQuestion);
 		},
 	});
 
@@ -1265,6 +1375,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 			label: choice.label.replace(/^\s*\d+\./, `${String(index + 1).padStart(2, "0")}.`),
 			value: choice.answer,
 			entryId: choice.entryId,
+			question: choice.question,
 		}));
 
 		const selected = await pickHistoryChoice(ctx, includeAllProjects ? "Pick one of your questions from any project" : "Pick one of your questions", pickerChoices);
@@ -1273,6 +1384,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		const selectedIndex = Math.max(0, pickerChoices.indexOf(selected));
 		const pages: PagerPage[] = pickerChoices.map((choice) => ({
 			title: choice.label,
+			question: choice.question,
 			getText: () => choice.value,
 			entryId: choice.entryId,
 		}));
@@ -1280,7 +1392,8 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		await showPager(ctx, pages, selectedIndex);
 	};
 
-	const currentSessionPickerChoices = async (ctx: ExtensionContext): Promise<PickerChoice<string>[] | undefined> => {
+	// Pages in /utree reading order, plus the page the current leaf sits on.
+	const currentSessionPicker = async (ctx: ExtensionContext): Promise<{ pickerChoices: PickerChoice<string>[]; index: number } | undefined> => {
 		if (ctx.mode !== "tui") {
 			ctx.ui.notify("Answers history picker is only available in the interactive TUI", "warning");
 			return undefined;
@@ -1292,76 +1405,65 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 			return;
 		}
 
-		// Locate the current session's info in the project listing so labels show
-		// its title/date; fall back to opening the file directly if it is not
-		// listed yet (e.g. brand-new session).
-		let sessionInfo: SessionInfo | undefined;
-		try {
-			const sessions = await SessionManager.list(ctx.cwd);
-			sessionInfo = sessions.find((session) => session.path === currentSessionFile);
-		} catch {
-			// Ignore listing failures; fall through to direct file open.
-		}
-
-		let choices: QuestionAnswerChoice[];
-		if (sessionInfo) {
-			choices = questionAnswerChoicesFromSessionFile(sessionInfo, currentSessionFile, false);
-		} else {
-			const session = SessionManager.open(currentSessionFile);
-			const leafId = session.getLeafId() ?? undefined;
-			const entries = session.getBranch(leafId) as MessageEntryLike[];
-			choices = questionAnswerChoicesFromEntries(entries, undefined, currentSessionFile, false);
-		}
-
-		if (choices.length === 0) {
+		const { pages, index } = currentSessionPages(ctx.sessionManager, currentSessionFile);
+		if (pages.length === 0) {
 			ctx.ui.notify("No answered user questions found in the current session", "warning");
 			return undefined;
 		}
 
-		choices.sort((a, b) => b.timestampMs - a.timestampMs);
-		// Most recent answer first, so pager index 0 is the latest response and
-		// left-arrow walks back through history.
-		return choices.map((choice, index) => ({
-			label: choice.label.replace(/^\s*\d+\./, `${String(index + 1).padStart(2, "0")}.`),
-			value: choice.answer,
-			entryId: choice.entryId,
-		}));
+		return {
+			index,
+			pickerChoices: pages.map((choice, position) => ({
+				label: choice.label.replace(/^\s*\d+\./, `${String(position + 1).padStart(2, "0")}.`),
+				value: choice.answer,
+				entryId: choice.entryId,
+				question: choice.question,
+			})),
+		};
 	};
 
-	const showLatestResponsePager = async (ctx: ExtensionContext, text: string): Promise<void> => {
-		// Latest response as page 0, with the rest of this session's Q&As as
-		// additional pages so ←/→ walk back through history (same navigation as
-		// /history-current-session). Falls back to a single page when the
-		// session choices can't be built.
-		let pages: PagerPage[] = [{ title: "Latest assistant output", getText: () => text }];
+	const showLatestResponsePager = async (ctx: ExtensionContext, text: string, question?: string): Promise<void> => {
+		// The whole session in reading order, opened on the page the user is on (the
+		// latest answer); a reply the session has not recorded yet is appended as the
+		// last page. Falls back to a single page when the session pages can't be built.
+		let pages: PagerPage[] = [{ title: "Latest assistant output", question, getText: () => text }];
+		let index = 0;
 		if (ctx.mode === "tui") {
 			try {
-				const choices = await currentSessionPickerChoices(ctx);
-				if (choices && choices.length > 0) {
-					const historyPages = choices.map((choice) => ({ title: choice.label, getText: () => choice.value, entryId: choice.entryId }));
-					// If the session file already flushed this answer it is index 0;
-					// otherwise prepend the in-memory latest response so page 0 is always current.
-					pages = choices[0].value.trim() === text.trim()
-						? historyPages
-						: [{ title: "Latest assistant output", getText: () => text }, ...historyPages];
+				const currentSessionFile = ctx.sessionManager.getSessionFile();
+				if (currentSessionFile) {
+					const history = currentSessionPages(ctx.sessionManager, currentSessionFile);
+					if (history.pages.length > 0) {
+						pages = history.pages.map((choice) => ({ title: choice.label, question: choice.question, getText: () => choice.answer, entryId: choice.entryId }));
+						index = history.index;
+						// A reply the session has not recorded yet is appended last and shown.
+						const existing = pages.findIndex((page) => page.getText().trim() === text.trim());
+						if (existing >= 0) {
+							index = existing;
+						} else {
+							pages.push({ title: "Latest assistant output", question, getText: () => text });
+							index = pages.length - 1;
+						}
+					}
 				}
 			} catch {
 				// Keep the single-page fallback.
 			}
 		}
-		await showPager(ctx, pages, 0);
+		await showPager(ctx, pages, index);
 	};
 
 	const openCurrentSessionHistory = async (_args: string, ctx: ExtensionCommandContext) => {
-		const pickerChoices = await currentSessionPickerChoices(ctx);
-		if (!pickerChoices) return;
+		const picker = await currentSessionPicker(ctx);
+		if (!picker) return;
 
-		const selected = await pickHistoryChoice(ctx, "Pick one of your questions in this session", pickerChoices);
+		const selected = await pickHistoryChoice(ctx, "Pick one of your questions in this session", picker.pickerChoices, picker.index);
 		if (!selected) return;
 
-		const selectedIndex = Math.max(0, pickerChoices.indexOf(selected));
-		const pages: PagerPage[] = pickerChoices.map((choice) => ({
+		const selectedIndex = Math.max(0, picker.pickerChoices.indexOf(selected));
+		const pages: PagerPage[] = picker.pickerChoices.map((choice) => ({
 			title: choice.label,
+			question: choice.question,
 			getText: () => choice.value,
 			entryId: choice.entryId,
 		}));
@@ -1406,35 +1508,24 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerShortcut("ctrl+shift+o", {
-		description: "Open latest assistant output pager",
-		handler: async (ctx) => {
-			if (!lastText) {
-				ctx.ui.notify("No latest assistant output captured yet; use /latest-output after a response", "warning");
-				return;
-			}
-			const outputText = lastText;
-			await showLatestResponsePager(ctx, outputText);
-		},
-	});
-
 	// The picker+pager pair lives in a command so the shortcut can reach it
 	// through the command dispatcher: a shortcut ctx has no navigateTree, so a
 	// follow-up asked from a pager it opened could never be attached to the page
 	// it was asked from. Commands get a ctx that can navigate.
 	pi.registerCommand("latest-output-answers", {
-		description: "Open the current-session answers pager at the latest response (target of the Option+Cmd+Up shortcut)",
+		description: "Open the current-session answers pager at the leaf you are on (target of the Option+Cmd+Up shortcut)",
 		handler: async (_args: string, ctx: ExtensionCommandContext) => {
-			const pickerChoices = await currentSessionPickerChoices(ctx);
-			if (!pickerChoices) return;
+			const picker = await currentSessionPicker(ctx);
+			if (!picker) return;
 
-			const pages: PagerPage[] = pickerChoices.map((choice) => ({
+			const pages: PagerPage[] = picker.pickerChoices.map((choice) => ({
 				title: choice.label,
+				question: choice.question,
 				getText: () => choice.value,
 				entryId: choice.entryId,
 			}));
 
-			await showPager(ctx, pages, 0);
+			await showPager(ctx, pages, picker.index);
 		},
 	});
 
@@ -1444,7 +1535,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 	// which pi-tui parses as modifier bits 2|4 = alt+ctrl. Verified empirically
 	// with `cat -v` capture + matchesKey test, 2025-08-19.
 	pi.registerShortcut("ctrl+alt+up", {
-		description: "Browse current-session answers in the pager, starting from the latest response (press: Option+Cmd+Up)",
+		description: "Browse current-session answers in the pager, starting at the leaf you are on (press: Option+Cmd+Up)",
 		// Dispatched, not opened directly: extension commands run with a
 		// command context, so the pager it opens can move the session leaf.
 		handler: async () => {

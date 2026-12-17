@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ExtensionAPI, SessionInfo } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
-import latestOutputPager, { askAgent, LatestOutputPager, questionAnswerChoicesFromEntries, resolveViKey } from "../latest-output-pager";
+import latestOutputPager, { askAgent, currentSessionPages, LatestOutputPager, questionAnswerChoicesFromEntries, resolveViKey } from "../latest-output-pager";
 
 function makePager(paragraphs = 200) {
 	const text = Array.from({ length: paragraphs }, (_, i) => `line ${i}`).join("\n\n");
@@ -100,7 +100,7 @@ test("pager scrolls vi-style: counts, g/G, ctrl+u/d, page keys", () => {
 	expect(press("\x1b[H")).toBe(0); // home
 });
 
-test("live insert: the new answer becomes page 1 and the page being read is renumbered in place", () => {
+test("live insert: the new answer is appended last and the page being read keeps its position", () => {
 	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
 	const pages = [
 		{ title: "01. first", getText: () => "first answer" },
@@ -112,11 +112,11 @@ test("live insert: the new answer becomes page 1 and the page being read is renu
 	expect(before[1]).toContain("02. second");
 	expect(before[1]).toContain("[2/2]");
 
-	pager.prependPage({ title: "01. newest", getText: () => "newest answer" });
+	pager.appendPage({ title: "03. newest", getText: () => "newest answer" });
 
 	const after = pager.render(120);
-	expect(after[1]).toContain("03. second"); // same content, position advanced
-	expect(after[1]).toContain("[3/3]");
+	expect(after[1]).toContain("02. second"); // same content, same position
+	expect(after[1]).toContain("[2/3]");
 	expect(after.join("\n")).toContain("second answer");
 	expect(after.join("\n")).not.toContain("newest answer");
 });
@@ -181,7 +181,76 @@ test("escape cancels the follow-up input without sending", () => {
 	expect(sent).toEqual([]);
 });
 
-test("after the follow-up answer is inserted, it is one page left", () => {
+test("e expands the question header to the full question; Esc collapses it instead of quitting", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	let quits = 0;
+	const fullQuestion = "Why does the Terraform plan show a diff on the tags, and what else changes when the provider is upgraded across every workspace in the estate?";
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. Why does the Terraform plan show… · current", question: fullQuestion, getText: () => "the answer" }],
+		0,
+		theme,
+		() => {
+			quits++;
+		},
+	);
+
+	const collapsed = pager.render(120).join("\n");
+	expect(collapsed).toContain("01. Why does the Terraform plan show…");
+	expect(collapsed).not.toContain("provider is upgraded");
+
+	pager.handleInput("e");
+	const expanded = pager.render(120).join("\n");
+	const expandedPlain = expanded.replace(/[│\n]+/g, " ").replace(/\s+/g, " ");
+	expect(expandedPlain).toContain("provider is upgraded across every workspace in the estate");
+	expect(expanded).toContain("the answer"); // the page itself stays put
+
+	pager.handleInput("\x1b"); // Esc collapses, does not quit
+	expect(quits).toBe(0);
+	const back = pager.render(120).join("\n");
+	expect(back).toContain("01. Why does the Terraform plan show…");
+	expect(back).not.toContain("provider is upgraded");
+
+	pager.handleInput("\x1b"); // Esc again quits
+	expect(quits).toBe(1);
+});
+
+test("expanded header is capped to the terminal, resets on navigation, and e is a no-op without a question", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const hugeQuestion = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+	const huge = new LatestOutputPager(() => 20, [{ title: "01. big", question: hugeQuestion, getText: () => "answer" }], 0, theme, () => {});
+	huge.handleInput("e");
+	const lines = huge.render(120);
+	expect(lines.length).toBeLessThanOrEqual(20); // never overflows the terminal rows
+	expect(lines.join("\n")).toContain("…");
+
+	let quits = 0;
+	const two = new LatestOutputPager(
+		() => 20,
+		[
+			{ title: "01. first short", question: "full first question", getText: () => "one" },
+			{ title: "02. second short", question: "full second question", getText: () => "two" },
+		],
+		0,
+		theme,
+		() => {
+			quits++;
+		},
+	);
+	two.handleInput("e");
+	expect(two.render(120).join("\n")).toContain("full first question");
+	two.handleInput("\x1b[C"); // right arrow resets the expanded header
+	expect(two.render(120).join("\n")).not.toContain("full second question");
+
+	const noQuestion = new LatestOutputPager(() => 20, [{ title: "01. plain", getText: () => "answer" }], 0, theme, () => {
+		quits++;
+	});
+	noQuestion.handleInput("e"); // nothing to expand
+	noQuestion.handleInput("\x1b"); // so Esc quits straight away
+	expect(quits).toBe(1);
+});
+
+test("after the follow-up answer is inserted, it is the last page", () => {
 	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
 	const pager = new LatestOutputPager(
 		() => 20,
@@ -193,10 +262,10 @@ test("after the follow-up answer is inserted, it is one page left", () => {
 	);
 
 	pager.render(120);
-	pager.prependPage({ title: "01. follow-up", getText: () => "follow-up answer" });
+	pager.appendPage({ title: "02. follow-up", getText: () => "follow-up answer" });
 	expect(pager.render(120).join("\n")).not.toContain("follow-up answer");
 
-	pager.handleInput("\x1b[D"); // left arrow
+	pager.handleInput("\x1b[C"); // right arrow
 	expect(pager.render(120).join("\n")).toContain("follow-up answer");
 });
 
@@ -263,11 +332,91 @@ function dialogEntries() {
 	];
 }
 
+type FakeEntry = {
+	id: string;
+	parentId: string | null;
+	type: string;
+	timestamp: string;
+	message: { role: string; content: unknown };
+};
+type FakeNode = { entry: FakeEntry; children: FakeNode[] };
+
+// A branched session: u1/a1, then two branches off a1 (u2/a2a, u3/a2b). The
+// stub has no file behind it, which is the point: the leaf is whatever tree
+// navigation left the live session on, not the last line written.
+const branchedEntries: FakeEntry[] = [
+	{ id: "u1", parentId: null, type: "message", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "question one" } },
+	{ id: "a1", parentId: "u1", type: "message", timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", content: "answer one" } },
+	{ id: "u2", parentId: "a1", type: "message", timestamp: "2026-01-01T00:01:00Z", message: { role: "user", content: "question two" } },
+	{ id: "a2a", parentId: "u2", type: "message", timestamp: "2026-01-01T00:01:01Z", message: { role: "assistant", content: "answer two A" } },
+	{ id: "u3", parentId: "a1", type: "message", timestamp: "2026-01-01T00:02:00Z", message: { role: "user", content: "question three" } },
+	{ id: "a2b", parentId: "u3", type: "message", timestamp: "2026-01-01T00:02:01Z", message: { role: "assistant", content: "answer two B" } },
+];
+
+function branchedSession(leafId: string | null, entries: FakeEntry[] = branchedEntries) {
+	const children = new Map<string | null, FakeEntry[]>();
+	for (const entry of entries) children.set(entry.parentId, [...(children.get(entry.parentId) ?? []), entry]);
+	const node = (entry: FakeEntry): FakeNode => ({ entry, children: (children.get(entry.id) ?? []).map(node) });
+	const byId = new Map(entries.map((entry) => [entry.id, entry]));
+
+	return {
+		getBranch: () => {
+			const path: FakeEntry[] = [];
+			for (let entry = leafId ? byId.get(leafId) : undefined; entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) path.unshift(entry);
+			return path;
+		},
+		getTree: () => (children.get(null) ?? []).map(node),
+	};
+}
+
+test("pages follow /utree reading order and include every branch", () => {
+	const { pages } = currentSessionPages(branchedSession("a2b"), "/s.jsonl");
+	expect(pages.map((page) => page.answer)).toEqual(["answer one", "answer two A", "answer two B"]);
+	expect(pages.map((page) => page.entryId)).toEqual(["a1", "a2a", "a2b"]);
+});
+
+test("the pager opens on the leaf the user is on, not at the last line of the session file", () => {
+	// Tree navigation left the user back on a1, though the file ends at a2b.
+	const onA1 = currentSessionPages(branchedSession("a1"), "/s.jsonl");
+	expect(onA1.index).toBe(0);
+	expect(onA1.pages[onA1.index].answer).toBe("answer one");
+
+	const onA2b = currentSessionPages(branchedSession("a2b"), "/s.jsonl");
+	expect(onA2b.index).toBe(2);
+	expect(onA2b.pages[onA2b.index].answer).toBe("answer two B");
+	// One step back is the previous answer in the conversation.
+	expect(onA2b.pages[onA2b.index - 1].answer).toBe("answer two A");
+});
+
+test("a leaf on an unanswered question opens the answer before it", () => {
+	const { pages, index } = currentSessionPages(branchedSession("u3"), "/s.jsonl");
+	expect(pages[index].answer).toBe("answer two A");
+});
+
+test("no conversation entry on the live branch starts at the first page", () => {
+	const { pages, index } = currentSessionPages(branchedSession(null), "/s.jsonl");
+	expect(pages.length).toBeGreaterThan(1);
+	expect(index).toBe(0);
+});
+
+test("an image-only prompt still closes the question before it", () => {
+	// u2 carries no text: the answer below it is the answer to u2, not to u1.
+	const entries: FakeEntry[] = [
+		{ id: "u1", parentId: null, type: "message", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "question one" } },
+		{ id: "a1", parentId: "u1", type: "message", timestamp: "2026-01-01T00:00:01Z", message: { role: "assistant", content: "answer one" } },
+		{ id: "u2", parentId: "a1", type: "message", timestamp: "2026-01-01T00:01:00Z", message: { role: "user", content: [{ type: "image", data: "x", mimeType: "image/png" }] } },
+		{ id: "a2", parentId: "u2", type: "message", timestamp: "2026-01-01T00:01:01Z", message: { role: "assistant", content: "answer to the screenshot" } },
+	];
+	const { pages } = currentSessionPages(branchedSession("a2", entries), "/s.jsonl");
+	expect(pages.map((page) => page.answer)).toEqual(["answer one"]);
+});
+
 test("a current-session answer carries the entry it ends at, even before the session is listed", () => {
 	const fromCurrent = questionAnswerChoicesFromEntries(dialogEntries(), undefined, "/s.jsonl", false);
 	expect(fromCurrent).toHaveLength(1);
 	expect(fromCurrent[0].entryId).toBe("a1");
 	expect(fromCurrent[0].label).toContain(" · current");
+	expect(fromCurrent[0].question).toBe("question one");
 });
 
 test("an answer from another session file carries no entry id", () => {
@@ -303,7 +452,7 @@ function fakePi() {
 }
 
 test("wiring: the typed question reaches pi.sendUserMessage, idle or streaming", async () => {
-	const { pi, shortcuts, events, sent } = fakePi();
+	const { pi, events, commands, sent } = fakePi();
 	latestOutputPager(pi as unknown as ExtensionAPI);
 
 	// Short output, so agent_end records the latest text without auto-opening.
@@ -334,7 +483,7 @@ test("wiring: the typed question reaches pi.sendUserMessage, idle or streaming",
 			},
 			sessionManager: { getSessionFile: () => undefined, getBranch: () => [], getLeafId: () => null },
 		};
-		await shortcuts.get("ctrl+shift+o")!(fullCtx);
+		await commands.get("latest-output")!("", fullCtx);
 		return component!;
 	};
 
@@ -380,6 +529,36 @@ test("wiring: Option+Cmd+Up dispatches the command, because only a command ctx c
 	// The dispatched name must be a command this extension actually registers,
 	// or pi would send the literal text to the model as a user message.
 	expect(typeof commands.get(sent[0].text.slice(1))).toBe("function");
+});
+
+test("wiring: Option+Cmd+Up opens the answers pager on the leaf the user is on", async () => {
+	const { pi, commands } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	let component: { render(width: number): string[] } | undefined;
+	const session = branchedSession("a2b");
+	await commands.get("latest-output-answers")!("", {
+		mode: "tui",
+		cwd: "/tmp",
+		isIdle: () => true,
+		sessionManager: { getSessionFile: () => "/tmp/s.jsonl", getBranch: session.getBranch, getTree: session.getTree },
+		ui: {
+			notify: () => {},
+			custom: async (factory: (...args: unknown[]) => unknown) => {
+				component = factory(
+					{ terminal: { rows: 20 }, requestRender: () => {} },
+					{ fg: (_style: string, value: string) => value },
+					{},
+					() => {},
+				) as typeof component;
+				return undefined;
+			},
+		},
+	});
+
+	// Page 3 of 3 is the answer at the leaf, not the first page.
+	expect(component!.render(120)[1]).toContain("[3/3]");
+	expect(component!.render(120).join("\n")).toContain("answer two B");
 });
 
 test("a follow-up is sent with the entry its page ends at", () => {
@@ -459,4 +638,111 @@ test("the terminal sequences the pager binds actually decode", () => {
 	expect(matchesKey("\x02", Key.ctrl("b"))).toBe(true);
 	expect(matchesKey("\x15", Key.ctrl("u"))).toBe(true);
 	expect(matchesKey("\x04", Key.ctrl("d"))).toBe(true);
+});
+
+function pagerCtx(session: ReturnType<typeof branchedSession>, capture: (component: { render(width: number): string[] } | undefined) => void) {
+	return {
+		mode: "tui",
+		cwd: "/tmp",
+		isIdle: () => true,
+		sessionManager: { getSessionFile: () => "/tmp/s.jsonl", getBranch: session.getBranch, getTree: session.getTree },
+		ui: {
+			notify: () => {},
+			custom: async (factory: (...args: unknown[]) => unknown) => {
+				capture(
+					factory(
+						{ terminal: { rows: 20 }, requestRender: () => {} },
+						{ fg: (_style: string, value: string) => value, bg: (_style: string, value: string) => value },
+						{},
+						() => {},
+					) as { render(width: number): string[] },
+				);
+				return undefined;
+			},
+		},
+	};
+}
+
+test("wiring: /latest-output opens the leaf page instead of appending a duplicate", async () => {
+	const { pi, events, commands } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	let component: { render(width: number): string[] } | undefined;
+	const ctx = pagerCtx(branchedSession("a2b"), (opened) => (component = opened));
+	await events.get("agent_end")!({ messages: [{ role: "assistant", content: "answer two B" }] }, ctx);
+	await commands.get("latest-output")!("", ctx);
+
+	const lines = component!.render(120);
+	expect(lines[1]).toContain("[3/3]"); // the leaf page, not a fourth page
+	expect(lines.join("\n")).toContain("answer two B");
+});
+
+test("wiring: /latest-output appends an answer the session has not recorded yet", async () => {	const { pi, events, commands } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	let component: { render(width: number): string[] } | undefined;
+	const ctx = pagerCtx(branchedSession("a2b"), (opened) => (component = opened));
+	await events.get("agent_end")!({ messages: [{ role: "assistant", content: "brand new answer" }] }, ctx);
+	await commands.get("latest-output")!("", ctx);
+
+	const lines = component!.render(120);
+	expect(lines[1]).toContain("[4/4]");
+	expect(lines.join("\n")).toContain("brand new answer");
+});
+
+test("wiring: /latest-output reuses an existing page even when the leaf is elsewhere", async () => {
+	const { pi, events, commands } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	// Tree navigation left the user on a1 while the latest output is the abandoned
+	// branch's answer: it is already page 3, so nothing new is appended.
+	let component: { render(width: number): string[] } | undefined;
+	const ctx = pagerCtx(branchedSession("a1"), (opened) => (component = opened));
+	await events.get("agent_end")!({ messages: [{ role: "assistant", content: "answer two B" }] }, ctx);
+	await commands.get("latest-output")!("", ctx);
+
+	const lines = component!.render(120);
+	expect(lines[1]).toContain("[3/3]");
+	expect(lines.join("\n")).not.toContain("Latest assistant output");
+});
+
+test("wiring: /history-current-session opens the picker on the leaf row", async () => {
+	const { pi, commands } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	let component: { render(width: number): string[] } | undefined;
+	// Leaf is the third page, so a picker stuck on row 1 would show "> 01.".
+	await commands.get("history-current-session")!("", pagerCtx(branchedSession("a2b"), (opened) => (component = opened)));
+
+	const lines = component!.render(120).join("\n");
+	expect(lines).toContain("> 03. question three");
+	expect(lines).not.toContain("> 01. question one");
+});
+
+test("wiring: the auto-opened pager does not hold the turn boundary", async () => {
+	const { pi, events } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	// An overlay that stays open is exactly the case that used to keep the run
+	// active, so a question typed inside it was queued until the user quit.
+	let closeOverlay: (() => void) | undefined;
+	const ctx = {
+		mode: "tui",
+		cwd: "/tmp",
+		isIdle: () => false,
+		sessionManager: { getSessionFile: () => "/tmp/s.jsonl", getBranch: () => [], getTree: () => [] },
+		ui: {
+			notify: () => {},
+			custom: () => new Promise<void>((resolve) => (closeOverlay = resolve)),
+		},
+	};
+
+	const agentEnd = events.get("agent_end") as (event: unknown, ctx: unknown) => Promise<unknown>;
+	const outcome = await Promise.race([
+		agentEnd({ messages: [{ role: "assistant", content: "x".repeat(1300) }] }, ctx).then(() => "returned"),
+		new Promise<string>((resolve) => setTimeout(() => resolve("blocked"), 50)),
+	]);
+	expect(outcome).toBe("returned");
+	closeOverlay?.();
+	await new Promise((resolve) => setTimeout(resolve, 0));
 });

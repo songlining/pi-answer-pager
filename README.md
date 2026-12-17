@@ -22,7 +22,7 @@ you are reading.
 pi install git:github.com/songlining/pi-latest-output-pager
 ```
 
-Pin a release with `@v0.1.1` on the end, or install into a single project with `-l`.
+Pin a release with `@v0.3.0` on the end, or install into a single project with `-l`.
 
 ## Commands
 
@@ -31,21 +31,22 @@ Pin a release with `@v0.1.1` on the end, or install into a single project with `
 | `/latest-output` | Open the latest assistant output in the pager, with the rest of this session's questions and answers as pages |
 | `/latest-output-auto [on\|off]` | Toggle auto-opening the pager after a long reply (default: on) |
 | `/history-current-session` | Pick one of this session's questions, read its answer in the pager |
-| `/latest-output-answers` | Open this session's answers in the pager at the latest response; what the `Option+Cmd+Up` shortcut runs |
+| `/latest-output-answers` | Open this session's answers in the pager at the leaf you are on, in `/utree` reading order; what the `Option+Cmd+Up` shortcut runs |
 | `/history-all-sessions [--all] [--sessions]` | Cross-session: pick a question from any session in this project (`--all` = every project, `--sessions` = pick a conversation instead of a question) |
 | `/answers`, `/ans` | Aliases for `/history-all-sessions` |
 
 `/history-all-sessions` is deliberately project-wide, not session-wide; the session-scoped
-variant is `/history-current-session`.
+variant is `/history-current-session`. The current-session pagers follow `/utree` reading
+order and open where you are; the cross-session pager is still newest-first, because those
+pages come from many session files.
 
 ## Shortcuts
 
 | Key | Action |
 | --- | --- |
-| `ctrl+shift+o` | Open the latest assistant output pager |
-| `ctrl+alt+up` | Open this session's answers in the pager, starting at the latest response (runs `/latest-output-answers`) |
+| `ctrl+alt+up` | Open this session's answers in the pager, starting at the leaf you are on (runs `/latest-output-answers`) |
 
-The second one is registered as `ctrl+alt+up` on purpose. Through Ghostty
+The shortcut is registered as `ctrl+alt+up` on purpose. Through Ghostty
 (`macos-option-as-alt`) plus tmux there is no kitty keyboard protocol, so Option+Cmd+Up
 arrives as the legacy `CSI 1;7A`, whose modifier bits decode as alt+ctrl — that is the
 sequence pi-tui actually matches. With a kitty-protocol terminal and no tmux in the way,
@@ -55,7 +56,7 @@ rebind it to `alt+super+up` if you prefer.
 
 | Key | Action |
 | --- | --- |
-| `←` / `→` | Previous / next answer (page 0 is always the newest) |
+| `←` / `→` | Previous / next answer, in `/utree` reading order (`←` goes back through the history before the page you opened on) |
 | `Space`, `PgDn`, `ctrl+f` | Page down · `b`, `PgUp`, `ctrl+b` page up |
 | `ctrl+d` / `ctrl+u` | Half page down / up |
 | `j` / `k` | One line down / up |
@@ -63,6 +64,7 @@ rebind it to `alt+super+up` if you prefer.
 | `3j`, `2ctrl+d`, `3Space` | Count prefixes work on `j k Space b ctrl+d ctrl+u` |
 | `/` `?` `n` `N` | Search forward / backward, next / previous match |
 | `a` | Ask a follow-up question without leaving the pager |
+| `e` | Expand the question header to the full question · `Esc` collapses it again |
 | `c` | Copy the current page to the clipboard |
 | `q`, `Esc`, `ctrl+c` | Quit |
 
@@ -80,9 +82,9 @@ Press `a` while reading:
 
 `Enter` sends it as an ordinary user message and the pager stays exactly where it is.
 The question is queued as a follow-up if a turn is still running. When the answer
-finishes it is inserted as the newest page, the page you were reading keeps its content
-and its number advances by one, and `←` shows the new answer — the status line says
-"New answer added — press ← to read it".
+finishes it is appended as the last page: the page you were reading keeps its content and
+its number, and `→` shows the new answer — the status line says "New answer added — press
+-> to read it".
 
 If you asked while reading an older page, the question is attached to that page's answer:
 the pager moves the session leaf there first (no branch summary), so the message becomes a
@@ -112,13 +114,18 @@ Notes:
 
 After a reply that is taller than the terminal, the pager opens by itself. It never replaces
 an overlay you already have on screen: if a **pager** is open when a turn finishes, the new
-answer is added to it as the newest page instead (press `←`). If a history **picker** is
+answer is appended to it as the last page instead (press `→`). If a history **picker** is
 the open overlay, the answer is only recorded for the next `/latest-output` — the picker
 stays as it was. Turn it off with `/latest-output-auto off`; the status line shows
 `latest output pager: auto` while it is on.
 
 If [pi-codex-goal](https://www.npmjs.com/package/pi-codex-goal) has an active goal, the
 auto-open is skipped so a goal continuation is never left waiting on a modal.
+
+The auto-opened pager is not awaited by the `agent_end` handler. An awaited overlay keeps
+the agent run active, which would make a follow-up question asked inside the pager queue as
+a `followUp` and only start once you quit it; detached, the run settles and the question
+runs in the background, its answer arriving as the last page.
 
 ## Development
 
