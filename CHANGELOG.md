@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 - 2026-12-17
+
+- `/latest-output --leaf` opens the pager at the `/utree` leaf you are on; the
+  `Option+Cmd+Up` shortcut now runs it.
+- Removed `/latest-output-answers` (folded into `/latest-output --leaf`) and the `/answers`
+  alias (use `/history-all-sessions`, or `/ans`).
+
 ## 0.3.0 - 2026-12-17
 
 - Pages follow `/utree` reading order; `←`/`→` walk through the session's history.

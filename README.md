@@ -28,19 +28,18 @@ Or install straight from git:
 pi install git:github.com/songlining/pi-latest-output-pager
 ```
 
-Pin a release with `@v0.3.0` on the end, or install into a single project with `-l`.
+Pin a release with `@v0.4.0` on the end, or install into a single project with `-l`.
 On npm the package is tagged `pi-package`, so it is listed in the [Pi package gallery](https://pi.dev/packages).
 
 ## Commands
 
 | Command | What it does |
 | --- | --- |
-| `/latest-output` | Open the latest assistant output in the pager, with the rest of this session's questions and answers as pages |
+| `/latest-output [--leaf]` | Open the latest assistant output in the pager, with the rest of this session's questions and answers as pages (`--leaf` opens at the `/utree` leaf you are on instead of the latest reply) |
 | `/latest-output-auto [on\|off]` | Toggle auto-opening the pager after a long reply (default: on) |
 | `/history-current-session` | Pick one of this session's questions, read its answer in the pager |
-| `/latest-output-answers` | Open this session's answers in the pager at the leaf you are on, in `/utree` reading order; what the `Option+Cmd+Up` shortcut runs |
 | `/history-all-sessions [--all] [--sessions]` | Cross-session: pick a question from any session in this project (`--all` = every project, `--sessions` = pick a conversation instead of a question) |
-| `/answers`, `/ans` | Aliases for `/history-all-sessions` |
+| `/ans` | Alias for `/history-all-sessions` |
 
 `/history-all-sessions` is deliberately project-wide, not session-wide; the session-scoped
 variant is `/history-current-session`. The current-session pagers follow `/utree` reading
@@ -51,7 +50,7 @@ pages come from many session files.
 
 | Key | Action |
 | --- | --- |
-| `ctrl+alt+up` | Open this session's answers in the pager, starting at the leaf you are on (runs `/latest-output-answers`) |
+| `ctrl+alt+up` | Open this session's answers in the pager, starting at the leaf you are on (runs `/latest-output --leaf`) |
 
 The shortcut is registered as `ctrl+alt+up` on purpose. Through Ghostty
 (`macos-option-as-alt`) plus tmux there is no kitty keyboard protocol, so Option+Cmd+Up
@@ -118,9 +117,9 @@ cannot move the leaf: a turn was still running, or the pager was auto-opened aft
 without going through a command. Pages that come from another session file have no entry in
 this tree, so they always append at the tip.
 
-The `Option+Cmd+Up` shortcut opens the pager through the `/latest-output-answers` command
-rather than directly, so a follow-up asked from it can move the leaf too — a shortcut context
-has no `navigateTree`, a command context does.
+The `Option+Cmd+Up` shortcut opens the pager through `/latest-output --leaf` rather than
+directly, so a follow-up asked from it can move the leaf too — a shortcut context has no
+`navigateTree`, a command context does.
 
 Notes:
 
@@ -156,7 +155,7 @@ Releases go to npm, which is what makes the package show up in the Pi package ga
 ```bash
 npm login              # if the registry token is missing or expired
 npm publish            # runs typecheck + tests via prepublishOnly
-git tag v0.3.0 && git push --tags
+git tag v0.4.0 && git push --tags
 ```
 
 ## Development

@@ -525,10 +525,10 @@ test("wiring: Option+Cmd+Up dispatches the command, because only a command ctx c
 
 	// The shortcut must dispatch, not open the pager: a shortcut ctx cannot navigate
 	// the tree, so a follow-up asked from a pager it opened would lose its anchor.
-	expect(sent).toEqual([{ text: "/latest-output-answers", options: { expandPromptTemplates: true } }]);
+	expect(sent).toEqual([{ text: "/latest-output --leaf", options: { expandPromptTemplates: true } }]);
 	// The dispatched name must be a command this extension actually registers,
 	// or pi would send the literal text to the model as a user message.
-	expect(typeof commands.get(sent[0].text.slice(1))).toBe("function");
+	expect(typeof commands.get(sent[0].text.slice(1).split(/\s+/)[0])).toBe("function");
 });
 
 test("wiring: Option+Cmd+Up opens the answers pager on the leaf the user is on", async () => {
@@ -537,7 +537,7 @@ test("wiring: Option+Cmd+Up opens the answers pager on the leaf the user is on",
 
 	let component: { render(width: number): string[] } | undefined;
 	const session = branchedSession("a2b");
-	await commands.get("latest-output-answers")!("", {
+	await commands.get("latest-output")!("--leaf", {
 		mode: "tui",
 		cwd: "/tmp",
 		isIdle: () => true,
@@ -677,7 +677,8 @@ test("wiring: /latest-output opens the leaf page instead of appending a duplicat
 	expect(lines.join("\n")).toContain("answer two B");
 });
 
-test("wiring: /latest-output appends an answer the session has not recorded yet", async () => {	const { pi, events, commands } = fakePi();
+test("wiring: /latest-output appends an answer the session has not recorded yet", async () => {
+	const { pi, events, commands } = fakePi();
 	latestOutputPager(pi as unknown as ExtensionAPI);
 
 	let component: { render(width: number): string[] } | undefined;
@@ -704,6 +705,20 @@ test("wiring: /latest-output reuses an existing page even when the leaf is elsew
 	const lines = component!.render(120);
 	expect(lines[1]).toContain("[3/3]");
 	expect(lines.join("\n")).not.toContain("Latest assistant output");
+});
+
+test("wiring: /latest-output --leaf appends an unrecorded answer without jumping to it", async () => {
+	const { pi, events, commands } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+
+	let component: { render(width: number): string[] } | undefined;
+	const ctx = pagerCtx(branchedSession("a1"), (opened) => (component = opened));
+	await events.get("agent_end")!({ messages: [{ role: "assistant", content: "brand new answer" }] }, ctx);
+	await commands.get("latest-output")!("--leaf", ctx);
+
+	const lines = component!.render(120);
+	expect(lines[1]).toContain("[1/4]"); // still on the leaf page; the new answer is last
+	expect(lines.join("\n")).not.toContain("brand new answer");
 });
 
 test("wiring: /history-current-session opens the picker on the leaf row", async () => {

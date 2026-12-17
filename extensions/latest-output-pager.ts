@@ -1297,8 +1297,8 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("latest-output", {
-		description: "Open the latest assistant output in a less-like pager",
-		handler: async (_args, ctx) => {
+		description: "Open the latest assistant output in a less-like pager (usage: /latest-output [--leaf])",
+		handler: async (args, ctx) => {
 			if (!lastText) {
 				const branchMessages = ctx.sessionManager
 					.getBranch()
@@ -1308,13 +1308,15 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 				lastQuestion = latestUserQuestion(branchMessages);
 			}
 
-			if (!lastText) {
+			// --leaf opens at the /utree leaf the user is on instead of the latest
+			// reply page, and still works when the branch has no assistant text.
+			const leaf = /(^|\s)--leaf(\s|$)/.test(args ?? "");
+			if (!leaf && !lastText) {
 				ctx.ui.notify("No assistant output found in this session", "warning");
 				return;
 			}
 
-			const outputText = lastText;
-			await showLatestResponsePager(ctx, outputText, lastQuestion);
+			await showLatestResponsePager(ctx, lastText, lastQuestion, leaf);
 		},
 	});
 
@@ -1422,11 +1424,12 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		};
 	};
 
-	const showLatestResponsePager = async (ctx: ExtensionContext, text: string, question?: string): Promise<void> => {
+	const showLatestResponsePager = async (ctx: ExtensionContext, text: string | undefined, question?: string, leaf = false): Promise<void> => {
 		// The whole session in reading order, opened on the page the user is on (the
-		// latest answer); a reply the session has not recorded yet is appended as the
-		// last page. Falls back to a single page when the session pages can't be built.
-		let pages: PagerPage[] = [{ title: "Latest assistant output", question, getText: () => text }];
+		// latest answer, or the /utree leaf with --leaf); a reply the session has not
+		// recorded yet is appended as the last page. Falls back to a single page when
+		// the session pages can't be built.
+		let pages: PagerPage[] = text ? [{ title: "Latest assistant output", question, getText: () => text }] : [];
 		let index = 0;
 		if (ctx.mode === "tui") {
 			try {
@@ -1436,19 +1439,26 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 					if (history.pages.length > 0) {
 						pages = history.pages.map((choice) => ({ title: choice.label, question: choice.question, getText: () => choice.answer, entryId: choice.entryId }));
 						index = history.index;
-						// A reply the session has not recorded yet is appended last and shown.
-						const existing = pages.findIndex((page) => page.getText().trim() === text.trim());
-						if (existing >= 0) {
-							index = existing;
-						} else {
-							pages.push({ title: "Latest assistant output", question, getText: () => text });
-							index = pages.length - 1;
+						if (text) {
+							const recorded = pages.findIndex((page) => page.getText().trim() === text.trim());
+							// A reply the session has not recorded yet is appended last; only
+							// jump to it (or the recorded page) when not opening at the leaf.
+							if (recorded >= 0) {
+								if (!leaf) index = recorded;
+							} else {
+								pages.push({ title: "Latest assistant output", question, getText: () => text });
+								if (!leaf) index = pages.length - 1;
+							}
 						}
 					}
 				}
 			} catch {
 				// Keep the single-page fallback.
 			}
+		}
+		if (pages.length === 0) {
+			ctx.ui.notify("No assistant output found in this session", "warning");
+			return;
 		}
 		await showPager(ctx, pages, index);
 	};
@@ -1480,11 +1490,6 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		handler: openAnswersHistory,
 	});
 
-	pi.registerCommand("answers", {
-		description: "Alias for /history-all-sessions",
-		handler: openAnswersHistory,
-	});
-
 	pi.registerCommand("ans", {
 		description: "Alias for /history-all-sessions",
 		handler: openAnswersHistory,
@@ -1508,27 +1513,6 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		},
 	});
 
-	// The picker+pager pair lives in a command so the shortcut can reach it
-	// through the command dispatcher: a shortcut ctx has no navigateTree, so a
-	// follow-up asked from a pager it opened could never be attached to the page
-	// it was asked from. Commands get a ctx that can navigate.
-	pi.registerCommand("latest-output-answers", {
-		description: "Open the current-session answers pager at the leaf you are on (target of the Option+Cmd+Up shortcut)",
-		handler: async (_args: string, ctx: ExtensionCommandContext) => {
-			const picker = await currentSessionPicker(ctx);
-			if (!picker) return;
-
-			const pages: PagerPage[] = picker.pickerChoices.map((choice) => ({
-				title: choice.label,
-				question: choice.question,
-				getText: () => choice.value,
-				entryId: choice.entryId,
-			}));
-
-			await showPager(ctx, pages, picker.index);
-		},
-	});
-
 	// NOTE: registered as "ctrl+alt+up" because that's what Option+Cmd+Up
 	// actually decodes to in this environment: Ghostty (macos-option-as-alt,
 	// legacy CSI encoding, no kitty protocol through tmux) sends CSI 1;7A,
@@ -1539,7 +1523,7 @@ export default function latestOutputPager(pi: ExtensionAPI) {
 		// Dispatched, not opened directly: extension commands run with a
 		// command context, so the pager it opens can move the session leaf.
 		handler: async () => {
-			pi.sendUserMessage("/latest-output-answers", { expandPromptTemplates: true });
+			pi.sendUserMessage("/latest-output --leaf", { expandPromptTemplates: true });
 		},
 	});
 }
