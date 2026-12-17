@@ -10,7 +10,7 @@ you are reading.
 ```
 ┌────────────────────────────────────────────────────────────────┐
 │ 03. Why does the Terraform plan show a diff on the tags? [3/7] │
-│ ← prev conversation • -> next conversation • a ask • q quit     │
+│ ← prev • -> next • a ask • e question • q quit                 │
 ├────────────────────────────────────────────────────────────────┤
 │ The plan shows a diff because ...                              │
 └────────────────────────────────────────────────────────────────┘
@@ -59,17 +59,32 @@ rebind it to `alt+super+up` if you prefer.
 | `←` / `→` | Previous / next answer, in `/utree` reading order (`←` goes back through the history before the page you opened on) |
 | `Space`, `PgDn`, `ctrl+f` | Page down · `b`, `PgUp`, `ctrl+b` page up |
 | `ctrl+d` / `ctrl+u` | Half page down / up |
-| `j` / `k` | One line down / up |
+| `j` / `k` / `↓` / `↑` | One line down / up (`Enter` also scrolls down one line) |
 | `g`, `gg`, `1G` | Top · `G` bottom · `40G` line 40 |
 | `3j`, `2ctrl+d`, `3Space` | Count prefixes work on `j k Space b ctrl+d ctrl+u` |
 | `/` `?` `n` `N` | Search forward / backward, next / previous match |
 | `a` | Ask a follow-up question without leaving the pager |
 | `e` | Expand the question header to the full question · `Esc` collapses it again |
 | `c` | Copy the current page to the clipboard |
-| `q`, `Esc`, `ctrl+c` | Quit |
+| `q`, `Esc`, `ctrl+c` | Quit (`Esc` collapses an expanded question first) |
 
 Shift and ctrl variants of `PgUp`/`PgDn` are accepted too, because Mac keyboards send
 `Fn+arrow` for them.
+
+## Expanding the question
+
+The header shows the question that produced the answer, truncated to 160 characters so the
+answer keeps most of the screen. Press `e` to toggle it between that label and the full
+question — expanded, it wraps across as many header lines as fit — and `Esc` to collapse it
+back. `e` does nothing on a page with no question attached (a session-label page from
+`/history-all-sessions --sessions`, or a reply whose question is unknown).
+
+The expanded header is capped so it can never push the answer off screen: if a pasted
+question wraps past the terminal, the last header line is cut with `…`. `Esc` keeps its
+usual meaning — collapse when expanded, quit otherwise — and while a follow-up prompt or a
+search is open, `Esc` still cancels that first.
+
+Switching to another page with `←`/`→` collapses the header again.
 
 ## Follow-up questions from inside the pager
 
