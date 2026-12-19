@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 - 2026-12-19
+
+- Renamed from `pi-latest-output-pager` to `pi-answer-pager`: the package pages
+  through assistant answers and asks follow-ups about them, not just the latest output.
+  Commands and shortcuts are unchanged.
+
 ## 0.5.0 - 2026-12-19
 
 - `V` starts a keyboard line selection in the pager; `j`/`k`, paging and `G` move

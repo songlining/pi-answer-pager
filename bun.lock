@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "pi-latest-output-pager",
+      "name": "pi-answer-pager",
       "devDependencies": {
         "@earendil-works/pi-coding-agent": "^1.5.2",
         "@earendil-works/pi-tui": "^1.5.2",

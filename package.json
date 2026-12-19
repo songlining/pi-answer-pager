@@ -1,6 +1,6 @@
 {
-  "name": "pi-latest-output-pager",
-  "version": "0.5.0",
+  "name": "pi-answer-pager",
+  "version": "0.6.0",
   "description": "A less-like pager for pi assistant output, with follow-up questions asked without leaving the page",
   "license": "MIT",
   "author": "Larry Song <1631094+songlining@users.noreply.github.com> (https://github.com/songlining)",
@@ -13,10 +13,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/songlining/pi-latest-output-pager.git"
+    "url": "git+https://github.com/songlining/pi-answer-pager.git"
   },
   "bugs": {
-    "url": "https://github.com/songlining/pi-latest-output-pager/issues"
+    "url": "https://github.com/songlining/pi-answer-pager/issues"
   },
   "files": [
     "extensions",

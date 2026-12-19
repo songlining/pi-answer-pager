@@ -1,4 +1,4 @@
-# pi-latest-output-pager
+# pi-answer-pager
 
 A [pi](https://pi.dev) extension that opens assistant output in a `less`-like pager, so long
 answers can be read, searched and scrolled without the terminal's scrollback, and browsed
@@ -19,16 +19,16 @@ you are reading.
 ## Install
 
 ```bash
-pi install npm:pi-latest-output-pager
+pi install npm:pi-answer-pager
 ```
 
 Or install straight from git:
 
 ```bash
-pi install git:github.com/songlining/pi-latest-output-pager
+pi install git:github.com/songlining/pi-answer-pager
 ```
 
-Pin a release with `@v0.4.1` on the end, or install into a single project with `-l`.
+Pin a release with `@v0.6.0` on the end, or install into a single project with `-l`.
 On npm the package is tagged `pi-package`, so it is listed in the [Pi package gallery](https://pi.dev/packages).
 
 ## Commands
@@ -183,7 +183,7 @@ Publishing uses npm trusted publishing (OIDC) from GitHub Actions, so there is n
 OTP prompt: bump the version, commit, then tag and push.
 
 ```bash
-git tag v0.4.1 && git push origin v0.4.1
+git tag v0.6.0 && git push origin v0.6.0
 ```
 
 The `publish` workflow runs typecheck + tests, checks the tag matches the `package.json`
