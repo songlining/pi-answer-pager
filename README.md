@@ -69,10 +69,12 @@ rebind it to `alt+super+up` if you prefer.
 | `g`, `gg`, `1G` | Top · `G` bottom · `40G` line 40 |
 | `3j`, `2ctrl+d`, `3Space` | Count prefixes work on `j k Space b ctrl+d ctrl+u` |
 | `/` `?` `n` `N` | Search forward / backward, next / previous match |
-| `a` | Ask a follow-up question without leaving the pager |
+| `a` | Ask a follow-up question without leaving the pager (quotes the `V` selection when one is active) |
+| `A` | Ask a follow-up quoting the selection, else the clipboard (copy the text first — dragging in the pager copies it) |
+| `V` | Start/stop a line selection; `j`/`k`, paging and `G` move its end · `y` copies it as a blockquote |
 | `e` | Expand the question header to the full question · `Esc` collapses it again |
 | `c` | Copy the current page to the clipboard |
-| `q`, `Esc`, `ctrl+c` | Quit (`Esc` collapses an expanded question first) |
+| `q`, `Esc`, `ctrl+c` | Quit (`Esc` cancels a `V` selection or collapses an expanded question first; `ctrl+c` still quits) |
 
 Shift and ctrl variants of `PgUp`/`PgDn` are accepted too, because Mac keyboards send
 `Fn+arrow` for them.
@@ -120,6 +122,32 @@ this tree, so they always append at the tip.
 The `Option+Cmd+Up` shortcut opens the pager through `/latest-output --leaf` rather than
 directly, so a follow-up asked from it can move the leaf too — a shortcut context has no
 `navigateTree`, a command context does.
+
+### Quoting the clipboard with `A`
+
+Copy (or drag-select) the text you want to ask about, then press `A` instead of `a`. The
+clipboard is turned into a Markdown blockquote, shown in the help line (`Quoting: ...`) so
+you can see what will be quoted, and sent above whatever you type:
+
+```
+> The plan shows a diff because ...
+
+Why does that only happen on the second apply?
+```
+
+The input line only holds your question; the quote is attached on send. `Enter` with an
+empty question sends the quote on its own. `Esc` cancels both. `A` is a separate key from
+`a` because the clipboard may hold something older than what you meant to quote — an empty
+clipboard reports that instead of opening the input.
+
+### Selecting lines with `V`
+
+Press `V` to start a keyboard selection at the top visible line. `j`/`k`, `Space`/`b`,
+`ctrl+d`/`ctrl+u`, `g`/`G` and count prefixes move the selection's end (the viewport follows
+it, and the bottom line of the page is reachable). Then `a` asks with the selected lines
+quoted above your question, `y` copies the blockquote, and `Esc` cancels the selection
+without closing the pager. Resizing the terminal or switching pages drops the selection.
+The quote is the rendered text, not the raw Markdown source.
 
 Notes:
 

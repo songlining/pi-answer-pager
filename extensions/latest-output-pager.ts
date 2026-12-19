@@ -266,6 +266,65 @@ function copyTextToClipboard(text: string): { ok: true; command: string } | { ok
 	};
 }
 
+function readClipboardText(): { ok: true; text: string } | { ok: false; error: string } {
+	// Only the candidate(s) this platform can have: trying every helper with a
+	// 2s timeout each would freeze the TUI when one is missing or wedged.
+	const wayland = { command: "wl-paste", args: ["--no-newline"] };
+	const x11 = [
+		{ command: "xclip", args: ["-selection", "clipboard", "-o"] },
+		{ command: "xsel", args: ["--clipboard", "--output"] },
+	];
+	const commands: Array<{ command: string; args: string[] }> =
+		process.platform === "darwin"
+			? [{ command: "pbpaste", args: [] }]
+			: process.env.WAYLAND_DISPLAY
+				? [wayland, ...x11]
+				: x11;
+
+	const errors: string[] = [];
+	for (const candidate of commands) {
+		const result = spawnSync(candidate.command, candidate.args, {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+			timeout: 2000,
+		});
+
+		if (!result.error && result.status === 0) return { ok: true, text: result.stdout ?? "" };
+		if (result.error && (result.error as NodeJS.ErrnoException).code === "ENOENT") continue;
+		const stderr = result.stderr?.trim() ?? "";
+		// wl-paste / xclip exit non-zero on an empty clipboard; that is not an error.
+		if (!result.error && /nothing is copied|selection .*not available|target .*not available/i.test(stderr)) {
+			return { ok: true, text: "" };
+		}
+		const message = result.error?.message || stderr || `${candidate.command} exited with ${result.status}`;
+		errors.push(`${candidate.command}: ${message}`);
+	}
+
+	return {
+		ok: false,
+		error: errors.length > 0 ? errors.join("; ") : "No supported clipboard command found (tried pbpaste, wl-paste, xclip, xsel)",
+	};
+}
+
+// Markdown blockquote for text copied out of the pager (or anywhere), so the
+// agent sees exactly which lines the follow-up is about.
+export function formatClipboardQuote(text: string): string {
+	// Trim blank lines and trailing spaces only: a copied code block's first-line
+	// indentation must survive like every other line's.
+	const trimmed = text.replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").replace(/\s+$/, "");
+	if (!trimmed) return "";
+	return trimmed
+		.split("\n")
+		.map((line) => `> ${line}`.trimEnd())
+		.join("\n");
+}
+
+// Clipboard text and helper stderr are untrusted: strip ANSI and control bytes
+// before putting any of it in the TUI render path.
+function sanitizeForDisplay(text: string): string {
+	return stripAnsi(text).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function latestCodexGoalStatus(entries: SessionEntryLike[]): CodexGoalStatus | null | undefined {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
@@ -723,6 +782,13 @@ export class LatestOutputPager implements Component {
 	// Follow-up question typed while reading: the block sits under the help line
 	// so the page being read never moves, and the reply lands as the last page.
 	private asking = false;
+	// Blockquote sent above the typed follow-up: from the "V" line selection, or
+	// from the clipboard when "A" has no selection.
+	private askQuote: string | undefined;
+	// Rendered-line range of the "V" selection. The cursor is independent of the
+	// clamped scroll so the bottom screenful can be selected too.
+	private selectAnchor: number | undefined;
+	private selectCursor: number | undefined;
 	private readonly askInput = new Input();
 
 	constructor(
@@ -733,6 +799,8 @@ export class LatestOutputPager implements Component {
 		private readonly done: () => void,
 		private readonly ask?: (question: string, entryId?: string) => Promise<string | undefined>,
 		private readonly requestRender: () => void = () => {},
+		private readonly readClipboard: () => { ok: true; text: string } | { ok: false; error: string } = readClipboardText,
+		private readonly writeClipboard: (text: string) => { ok: true; command: string } | { ok: false; error: string } = copyTextToClipboard,
 	) {
 		this.index = Math.max(0, Math.min(initialIndex, pages.length - 1));
 		this.askInput.onSubmit = (value) => this.sendQuestion(value);
@@ -789,6 +857,15 @@ export class LatestOutputPager implements Component {
 			return;
 		}
 
+		// Esc cancels a selection instead of quitting the pager.
+		if (this.selectAnchor !== undefined && matchesKey(data, Key.escape)) {
+			this.pendingCount = "";
+			this.selectAnchor = undefined;
+			this.selectCursor = undefined;
+			this.invalidate();
+			return;
+		}
+
 		if (data === "q" || matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) {
 			this.done();
 			return;
@@ -798,6 +875,8 @@ export class LatestOutputPager implements Component {
 			this.questionExpanded = !this.questionExpanded;
 			this.pendingCount = "";
 			this.searchStatus = undefined;
+			this.selectAnchor = undefined;
+			this.selectCursor = undefined;
 			this.invalidate();
 			return;
 		}
@@ -841,17 +920,71 @@ export class LatestOutputPager implements Component {
 			return;
 		}
 
-		// Asking does not need page text, so it stays available on a page that
-		// failed to load (the page you most likely want to ask about).
-		if (data === "a" && this.ask) {
-			this.asking = true;
-			// Focus so the terminal draws the hardware cursor / IME anchor in the input.
-			this.askInput.focused = true;
+		// "V": start/stop a keyboard line selection at the top visible line.
+		if (data === "V") {
 			this.pendingCount = "";
 			this.searchStatus = undefined;
+			this.helpStatus = undefined;
+			this.selectAnchor = this.selectAnchor === undefined ? this.scroll : undefined;
+			this.selectCursor = this.selectAnchor;
+			if (this.selectAnchor !== undefined && !this.pageText) {
+				this.selectAnchor = undefined;
+				this.selectCursor = undefined;
+				this.helpStatus = "Nothing to select on this page";
+			}
 			this.invalidate();
 			return;
 		}
+
+		if (data === "y" && this.selectAnchor !== undefined && this.pageText) {
+			this.pendingCount = "";
+			const quote = this.selectionQuote();
+			if (!quote) {
+				this.helpStatus = "Selection is empty";
+				this.invalidate();
+				return;
+			}
+			const result = this.writeClipboard(quote);
+			this.helpStatus = result.ok ? `Copied selection to clipboard via ${result.command}` : `Copy failed: ${sanitizeForDisplay(result.error)}`;
+			this.invalidate();
+			return;
+		}
+
+		// "a" asks, quoting the selection when one is active. "A" does the same and
+		// falls back to the clipboard (highlight-copy in the terminal, then A)
+		// when there is no selection. The selection wins over a stale clipboard.
+		if ((data === "a" || data === "A") && this.ask) {
+			this.pendingCount = "";
+			this.searchStatus = undefined;
+			const selected = this.selectionQuote();
+			let quote = selected;
+			if (data === "A" && !quote) {
+				const clipboard = this.readClipboard();
+				if (!clipboard.ok) {
+					this.helpStatus = `Clipboard read failed: ${sanitizeForDisplay(clipboard.error)}`;
+					this.invalidate();
+					return;
+				}
+				quote = formatClipboardQuote(clipboard.text) || undefined;
+				if (!quote) {
+					this.helpStatus = "Clipboard is empty — press a to ask without quoting";
+					this.invalidate();
+					return;
+				}
+			}
+			this.selectAnchor = undefined;
+			this.selectCursor = undefined;
+			this.helpStatus = undefined;
+			this.askQuote = quote;
+			this.asking = true;
+			// Focus so the terminal draws the hardware cursor / IME anchor in the input.
+			this.askInput.focused = true;
+			this.invalidate();
+			return;
+		}
+
+		// Move the selection cursor while selecting, instead of scrolling.
+		if (this.selectAnchor !== undefined && this.extendSelection(data)) return;
 
 		// If the current conversation failed to load, only quit/navigation work
 		if (!this.pageText) return;
@@ -914,8 +1047,8 @@ export class LatestOutputPager implements Component {
 		}
 
 		if (data === "c") {
-			const result = copyTextToClipboard(this.pageText);
-			this.helpStatus = result.ok ? `Copied to clipboard via ${result.command}` : `Copy failed: ${result.error}`;
+			const result = this.writeClipboard(this.pageText);
+			this.helpStatus = result.ok ? `Copied page to clipboard via ${result.command}` : `Copy failed: ${sanitizeForDisplay(result.error)}`;
 			this.invalidate();
 			return;
 		}
@@ -944,15 +1077,100 @@ export class LatestOutputPager implements Component {
 		}
 	}
 
+	/** Move the selection cursor and keep it on screen. Returns false for keys that are not motions. */
+	private extendSelection(data: string): boolean {
+		if (this.selectCursor === undefined) return false;
+		const lines = this.getMarkdownLines(Math.max(1, this.lastInnerWidth ?? 80));
+		const lastLine = Math.max(0, lines.length - 1);
+		const page = Math.max(1, this.bodyHeight());
+
+		const vi = resolveViKey(data, this.pendingCount);
+		if (vi && "pending" in vi) {
+			this.pendingCount = vi.pending;
+			return true;
+		}
+		let target: number | undefined;
+		let consumedVi = false;
+		if (vi) {
+			const count = this.pendingCount === "" ? 1 : Number.parseInt(this.pendingCount, 10);
+			if (vi.kind === "goto") {
+				target = vi.line === "top" ? 0 : vi.line === "bottom" ? lastLine : Math.min(lastLine, vi.line - 1);
+			} else {
+				const unit = vi.unit === "line" ? 1 : Math.max(1, page - 1);
+				target = this.selectCursor + vi.dir * unit * vi.count;
+			}
+			consumedVi = true;
+		}
+
+		let count = 1;
+		if (!consumedVi) {
+			const digitPrefix = this.pendingCount;
+			const hasCount = digitPrefix !== "";
+			count = hasCount ? Number.parseInt(digitPrefix, 10) : 1;
+			const halfDown = matchesKey(data, Key.ctrl("d"));
+			if (matchesKey(data, Key.down) || matchesKey(data, Key.enter)) target = this.selectCursor + count;
+			else if (matchesKey(data, Key.up)) target = this.selectCursor - count;
+			else if (matchesKey(data, Key.home)) target = 0;
+			else if (matchesKey(data, Key.end)) target = lastLine;
+			else if (matchesKey(data, Key.ctrl("f")) || matchesKey(data, Key.pageDown) || matchesKey(data, Key.shift("pageDown")) || matchesKey(data, Key.ctrl("pageDown"))) target = this.selectCursor + Math.max(1, page - 1) * count;
+			else if (matchesKey(data, Key.ctrl("b")) || matchesKey(data, Key.pageUp) || matchesKey(data, Key.shift("pageUp")) || matchesKey(data, Key.ctrl("pageUp"))) target = this.selectCursor - Math.max(1, page - 1) * count;
+			else if (halfDown || matchesKey(data, Key.ctrl("u"))) target = this.selectCursor + (halfDown ? 1 : -1) * Math.max(1, Math.floor(page / 2)) * count;
+			else return false;
+		}
+		this.pendingCount = "";
+		this.selectCursor = Math.max(0, Math.min(lastLine, target ?? this.selectCursor));
+		const maxScroll = Math.max(0, lines.length - page);
+		if (this.selectCursor < this.scroll) this.scroll = this.selectCursor;
+		else if (this.selectCursor >= this.scroll + page) this.scroll = this.selectCursor - page + 1;
+		this.scroll = Math.max(0, Math.min(maxScroll, this.scroll));
+		this.invalidate();
+		return true;
+	}
+
+	private selectionRange(): [number, number] | undefined {
+		if (this.selectAnchor === undefined || this.selectCursor === undefined) return undefined;
+		const lines = this.getMarkdownLines(Math.max(1, this.lastInnerWidth ?? 80));
+		if (lines.length === 0) return undefined;
+		const start = Math.min(lines.length - 1, Math.max(0, Math.min(this.selectAnchor, this.selectCursor)));
+		const end = Math.min(lines.length - 1, Math.max(this.selectAnchor, this.selectCursor));
+		return [start, Math.max(start, end)];
+	}
+
+	private selectionQuote(): string | undefined {
+		const range = this.selectionRange();
+		if (!range) return undefined;
+		const lines = this.getMarkdownLines(Math.max(1, this.lastInnerWidth ?? 80));
+		const text = lines
+			.slice(range[0], range[1] + 1)
+			.map((line) => stripAnsi(line).trimEnd())
+			.join("\n");
+		return formatClipboardQuote(text) || undefined;
+	}
+
+	private applySelectionBg(line: string): string {
+		const theme = this.theme as { bg?: (style: string, value: string) => string };
+		return typeof theme.bg === "function" ? theme.bg.call(this.theme, "selectedBg", line) : `\x1b[7m${line}\x1b[27m`;
+	}
+
 	private closeAsk(): void {
 		this.asking = false;
+		this.askQuote = undefined;
 		this.askInput.focused = false;
 		this.askInput.setValue("");
 		this.invalidate();
 	}
 
+	private askQuotePreview(): string {
+		if (!this.askQuote) return "";
+		const lines = this.askQuote.split("\n");
+		const first = sanitizeForDisplay(lines[0]?.replace(/^>\s?/, "") ?? "");
+		const more = lines.length > 1 ? ` … (+${lines.length - 1} line${lines.length === 2 ? "" : "s"})` : "";
+		return `${first}${more}`;
+	}
+
 	private sendQuestion(value: string): void {
-		const question = value.trim();
+		// Quote alone is a valid question (e.g. "what does this mean?").
+		const question = [this.askQuote, value.trim()].filter(Boolean).join("\n\n");
 		this.closeAsk();
 		if (!question || !this.ask) return;
 		this.helpStatus = "Question sent — waiting for the answer (it lands as the last page)";
@@ -997,6 +1215,11 @@ export class LatestOutputPager implements Component {
 	render(width: number): string[] {
 		const safeWidth = Math.max(24, width);
 		const innerWidth = Math.max(1, safeWidth - 4);
+		// Rendered line indices shift on a width change; drop the selection.
+		if (this.lastInnerWidth !== undefined && this.lastInnerWidth !== innerWidth) {
+			this.selectAnchor = undefined;
+			this.selectCursor = undefined;
+		}
 		this.lastInnerWidth = innerWidth;
 
 		const border = this.theme.fg("border", "─".repeat(Math.max(0, safeWidth - 2)));
@@ -1037,15 +1260,33 @@ export class LatestOutputPager implements Component {
 		const navHints: string[] = [];
 		if (multiPage && this.index > 0) navHints.push("← prev conversation");
 		if (multiPage && this.index < this.pages.length - 1) navHints.push("-> next conversation");
-		const scrollHints = "Space/PgDn next • b/PgUp prev • Ctrl+D/U half page • j/k line • gg/1G top • G end • / ? search • n/N next/prev • a ask • e question • c copy • q quit";
+		const selection = this.selectionRange();
+		const selecting = selection !== undefined && this.pageText !== undefined;
+		const selectionCount = selection ? selection[1] - selection[0] + 1 : 0;
+		const visualHelp = `VISUAL: j/k extend · y copy · a ask with quote · Esc cancel · ${selectionCount} line${selectionCount === 1 ? "" : "s"} selected${this.helpStatus ? ` · ${this.helpStatus}` : ""}`;
+		const scrollHints = "Space/PgDn next • b/PgUp prev • Ctrl+D/U half page • j/k line • gg/1G top • G end • / ? search • n/N next/prev • a ask • A quote clipboard & ask • V select • e question • c copy • q quit";
 		const baseHelp = navHints.length > 0 ? `${navHints.join(" • ")} • ${scrollHints}` : scrollHints;
 		const help = this.asking
-			? this.theme.fg("accent", "Ask a follow-up — Enter sends it without leaving the pager · Esc cancel")
+			? this.theme.fg(
+				"accent",
+				this.askQuote
+					? `Enter sends quote + question · Esc cancel · Quoting: ${this.askQuotePreview()}`
+					: "Ask a follow-up — Enter sends it without leaving the pager · Esc cancel",
+			)
 			: this.searchActive
 				? this.theme.fg("accent", `${this.searchBackward ? "?" : "/"}${this.searchQuery}`)
-				: this.searchStatus
-					? this.theme.fg("warning", this.searchStatus)
-					: this.theme.fg(this.helpStatus?.startsWith("Copy failed") || this.helpStatus?.startsWith("Send failed") ? "error" : "dim", this.helpStatus ?? baseHelp);
+				: selecting
+					? this.theme.fg(this.helpStatus?.startsWith("Copy failed") ? "error" : "dim", visualHelp)
+					: this.searchStatus
+						? this.theme.fg("warning", this.searchStatus)
+						: this.theme.fg(
+								this.helpStatus?.startsWith("Copy failed") ||
+								this.helpStatus?.startsWith("Send failed") ||
+								this.helpStatus?.startsWith("Clipboard read failed")
+									? "error"
+									: "dim",
+								this.helpStatus ?? baseHelp,
+							);
 
 		const lines: string[] = [];
 		lines.push(truncateToWidth(`┌${border}┐`, safeWidth, ""));
@@ -1061,9 +1302,17 @@ export class LatestOutputPager implements Component {
 		lines.push(truncateToWidth(`├${border}┤`, safeWidth, ""));
 
 		const searchTerm = this.searchActive ? this.searchQuery : (this.lastQuery ?? "");
+		const selStart = selecting ? selection[0] : -1;
+		const selEnd = selecting ? selection[1] : -1;
 		const pageLines: string[] = [];
 		if (this.pageText) {
-			pageLines.push(...markdownLines.slice(this.scroll, this.scroll + bodyHeight).map((line) => highlightAnsi(line, searchTerm)));
+			pageLines.push(...markdownLines.slice(this.scroll, this.scroll + bodyHeight).map((line, offset) => {
+				const rendered = highlightAnsi(line, searchTerm);
+				const lineIndex = this.scroll + offset;
+				return lineIndex >= selStart && lineIndex <= selEnd
+					? this.applySelectionBg(padToWidth(rendered, innerWidth))
+					: rendered;
+			}));
 		} else {
 			pageLines.push(this.theme.fg("dim", this.pageStatus ?? "No content"));
 		}
@@ -1094,6 +1343,8 @@ export class LatestOutputPager implements Component {
 		this.scroll = 0;
 		this.questionExpanded = false;
 		this.helpStatus = undefined;
+		this.selectAnchor = undefined;
+		this.selectCursor = undefined;
 		this.cachedMarkdownLines = undefined;
 		try {
 			const text = this.pages[this.index].getText();

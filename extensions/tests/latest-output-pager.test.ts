@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ExtensionAPI, SessionInfo } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey } from "@earendil-works/pi-tui";
-import latestOutputPager, { askAgent, currentSessionPages, LatestOutputPager, questionAnswerChoicesFromEntries, resolveViKey } from "../latest-output-pager";
+import latestOutputPager, { askAgent, currentSessionPages, formatClipboardQuote, LatestOutputPager, questionAnswerChoicesFromEntries, resolveViKey } from "../latest-output-pager";
 
 function makePager(paragraphs = 200) {
 	const text = Array.from({ length: paragraphs }, (_, i) => `line ${i}`).join("\n\n");
@@ -153,6 +153,304 @@ test("a opens the follow-up input; Enter sends it and the page stays put", () =>
 	expect(after.join("\n")).not.toContain("Ask a follow-up");
 	expect(after[1]).toContain("02. second"); // still reading the same page
 	expect(after.join("\n")).toContain("Question sent");
+});
+
+test("formatClipboardQuote prefixes every line, keeps indentation and blank lines as bare \">\"", () => {
+	expect(formatClipboardQuote("  alpha\r\n\nbeta  \n")).toBe(">   alpha\n>\n> beta");
+	expect(formatClipboardQuote("   \n\t")).toBe("");
+});
+
+test("A opens the follow-up input quoting the clipboard; Enter sends quote + question", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "first answer" }],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+		() => {},
+		() => ({ ok: true, text: "line one\nline two\n" }),
+	);
+
+	pager.handleInput("A");
+	expect(pager.render(120).join("\n")).toContain("Quoting: line one … (+1 line)");
+	expect(pager.render(120).join("\n")).not.toContain("Quoting: \x1b");
+
+	for (const char of "why?") pager.handleInput(char);
+	expect(pager.render(120).join("\n")).toContain("why?");
+	pager.handleInput("\r"); // Enter
+	expect(sent).toEqual(["> line one\n> line two\n\nwhy?"]);
+});
+
+test("A then Enter with no typed question sends the quote alone; Esc clears it", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "first answer" }],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+		() => {},
+		() => ({ ok: true, text: "quoted line" }),
+	);
+
+	pager.handleInput("A");
+	pager.handleInput("\x1b"); // Esc cancels and drops the quote
+	pager.handleInput("a");
+	pager.handleInput("plain");
+	pager.handleInput("\r");
+	expect(sent).toEqual(["plain"]);
+
+	pager.handleInput("A");
+	pager.handleInput("\r");
+	expect(sent[1]).toBe("> quoted line");
+});
+
+test("V selects rendered lines; a quotes the selection and Esc cancels it instead of quitting", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	let closed = false;
+	const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n\n");
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => text }],
+		0,
+		theme,
+		() => {
+			closed = true;
+		},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+	);
+
+	pager.render(120);
+	pager.handleInput("V");
+	pager.handleInput("j");
+	const lines = (pager as unknown as { getMarkdownLines(width: number): string[] }).getMarkdownLines(116);
+	const expected = lines.slice(0, 2).map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).join("\n");
+	expect(pager.render(120).join("\n")).toContain("VISUAL:");
+
+	pager.handleInput("a");
+	expect(pager.render(120).join("\n")).toContain("Quoting: line 0");
+	for (const char of "why?") pager.handleInput(char);
+	pager.handleInput("\r");
+	expect(sent).toEqual([`${formatClipboardQuote(expected)}\n\nwhy?`]);
+
+	// Esc in visual mode cancels the selection, it does not close the pager.
+	pager.render(120);
+	pager.handleInput("V");
+	expect(pager.render(120).join("\n")).toContain("VISUAL:");
+	pager.handleInput("\x1b");
+	expect(closed).toBe(false);
+	expect(pager.render(120).join("\n")).not.toContain("VISUAL:");
+
+	// A count typed in visual mode must not leak past Esc into the next motion.
+	pager.handleInput("g");
+	pager.handleInput("V");
+	pager.handleInput("3");
+	pager.handleInput("\x1b");
+	pager.render(120);
+	pager.handleInput("j");
+	expect((pager as unknown as { scroll: number }).scroll).toBe(1);
+});
+
+test("A with a V selection quotes the selection, not the clipboard", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "alpha\n\nbeta\n\ngamma" }],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+		() => {},
+		() => ({ ok: true, text: "stale clipboard" }),
+	);
+
+	pager.render(120);
+	pager.handleInput("V");
+	pager.handleInput("A");
+	pager.handleInput("\r");
+	expect(sent.length).toBe(1);
+	expect(sent[0]).toContain("> alpha");
+	expect(sent[0]).not.toContain("stale clipboard");
+});
+
+test("switching pages clears the V selection", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[
+			{ title: "01. first", getText: () => "first answer" },
+			{ title: "02. second", getText: () => "second answer" },
+		],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+	);
+
+	pager.render(120);
+	pager.handleInput("V");
+	pager.handleInput("\x1b[C"); // right arrow
+	pager.handleInput("a");
+	for (const char of "plain?") pager.handleInput(char);
+	pager.handleInput("\r");
+	expect(sent).toEqual(["plain?"]);
+});
+
+test("V selection reaches the last line of a long page and the bottom of a short one", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n\n");
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => text }],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+	);
+	pager.render(120);
+	const lines = (pager as unknown as { getMarkdownLines(width: number): string[] }).getMarkdownLines(116);
+	const last = lines[lines.length - 1].replace(/\x1b\[[0-9;]*m/g, "").trim();
+	pager.handleInput("V");
+	pager.handleInput("G");
+	expect(pager.render(120).join("\n")).toContain(`${lines.length} lines selected`);
+	pager.handleInput("a");
+	pager.handleInput("\r");
+	expect(sent[0]).toContain(`> ${last}`);
+
+	// Page shorter than the screen: j still extends past the first line.
+	const shortSent: string[] = [];
+	const shortPager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "alpha\n\nbeta\n\ngamma" }],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			shortSent.push(question);
+			return undefined;
+		},
+	);
+	shortPager.render(120);
+	const shortLines = (shortPager as unknown as { getMarkdownLines(width: number): string[] }).getMarkdownLines(116);
+	shortPager.handleInput("V");
+	shortPager.handleInput("j");
+	shortPager.handleInput("j");
+	shortPager.handleInput("a");
+	shortPager.handleInput("\r");
+	const expected = shortLines.slice(0, 3).map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).join("\n");
+	expect(shortSent[0]).toBe(formatClipboardQuote(expected));
+});
+
+test("V highlights selected lines with selectedBg and y copies the blockquote", () => {
+	const written: string[] = [];
+	const theme = {
+		fg: (_style: string, value: string) => value,
+		bg: (style: string, value: string) => `<${style}>${value}</>`,
+	} as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const text = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n\n");
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => text }],
+		0,
+		theme,
+		() => {},
+		undefined,
+		() => {},
+		() => ({ ok: true, text: "" }),
+		(content) => {
+			written.push(content);
+			return { ok: true, command: "test" };
+		},
+	);
+	pager.render(120);
+	const lines = (pager as unknown as { getMarkdownLines(width: number): string[] }).getMarkdownLines(116);
+	pager.handleInput("V");
+	expect(pager.render(120).join("\n")).toContain("<selectedBg>");
+	pager.handleInput("j");
+	pager.handleInput("y");
+	const expected = lines.slice(0, 2).map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trimEnd()).join("\n");
+	expect(written).toEqual([formatClipboardQuote(expected)]);
+});
+
+test("resizing the pager drops the V selection", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "alpha\n\nbeta" }],
+		0,
+		theme,
+		() => {},
+	);
+	expect(pager.render(120).join("\n")).not.toContain("VISUAL:");
+	pager.handleInput("V");
+	expect(pager.render(120).join("\n")).toContain("VISUAL:");
+	pager.render(100);
+	expect(pager.render(100).join("\n")).not.toContain("VISUAL:");
+});
+
+test("A sanitises a clipboard read error into the help line", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "first answer" }],
+		0,
+		theme,
+		() => {},
+		async () => undefined,
+		() => {},
+		() => ({ ok: false, error: "boom \x1b[31mred\x1b[0m\nnext" }),
+	);
+
+	pager.handleInput("A");
+	const rendered = pager.render(120).join("\n");
+	expect(rendered).toContain("Clipboard read failed: boom red next");
+	expect(rendered).not.toContain("\x1b[31m");
+});
+
+test("A with an empty clipboard reports it and does not open the ask input", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "first answer" }],
+		0,
+		theme,
+		() => {},
+		async () => undefined,
+		() => {},
+		() => ({ ok: true, text: "  \n" }),
+	);
+
+	pager.handleInput("A");
+	const rendered = pager.render(120).join("\n");
+	expect(rendered).toContain("Clipboard is empty");
+	expect(rendered).not.toContain("Enter sends quote + question");
 });
 
 test("escape cancels the follow-up input without sending", () => {

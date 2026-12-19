@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 - 2026-12-19
+
+- `V` starts a keyboard line selection in the pager; `j`/`k`, paging and `G` move
+  its end, `y` copies the blockquote, `a` asks quoting the selection.
+- `A` asks quoting the selection, or the clipboard when there is no selection;
+  the clipboard is copied into a Markdown blockquote above the question.
+- Clipboard reads only try the platform's own helper, so a missing or wedged
+  helper cannot stall the TUI.
+
 ## 0.4.1 - 2026-12-17
 
 - Publish to npm via trusted publishing (OIDC) from GitHub Actions on `v*` tags.
