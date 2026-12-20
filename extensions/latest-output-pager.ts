@@ -782,8 +782,8 @@ export class LatestOutputPager implements Component {
 	// Follow-up question typed while reading: the block sits under the help line
 	// so the page being read never moves, and the reply lands as the last page.
 	private asking = false;
-	// Blockquote sent above the typed follow-up: from the "V" line selection, or
-	// from the clipboard when "A" has no selection.
+	// Blockquote sent above the typed follow-up: from the "V" line selection
+	// ("a"), or from the clipboard ("A").
 	private askQuote: string | undefined;
 	// Rendered-line range of the "V" selection. The cursor is independent of the
 	// clamped scroll so the bottom screenful can be selected too.
@@ -950,15 +950,15 @@ export class LatestOutputPager implements Component {
 			return;
 		}
 
-		// "a" asks, quoting the selection when one is active. "A" does the same and
-		// falls back to the clipboard (highlight-copy in the terminal, then A)
-		// when there is no selection. The selection wins over a stale clipboard.
+		// "a" asks, quoting the "V" selection when one is active and nothing
+		// otherwise. "A" quotes the clipboard only (highlight-copy in the
+		// terminal, then A) — a selection is ignored, and an empty clipboard
+		// reports that instead of opening the input.
 		if ((data === "a" || data === "A") && this.ask) {
 			this.pendingCount = "";
 			this.searchStatus = undefined;
-			const selected = this.selectionQuote();
-			let quote = selected;
-			if (data === "A" && !quote) {
+			let quote: string | undefined;
+			if (data === "A") {
 				const clipboard = this.readClipboard();
 				if (!clipboard.ok) {
 					this.helpStatus = `Clipboard read failed: ${sanitizeForDisplay(clipboard.error)}`;
@@ -971,6 +971,8 @@ export class LatestOutputPager implements Component {
 					this.invalidate();
 					return;
 				}
+			} else {
+				quote = this.selectionQuote();
 			}
 			this.selectAnchor = undefined;
 			this.selectCursor = undefined;

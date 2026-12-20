@@ -69,8 +69,8 @@ rebind it to `alt+super+up` if you prefer.
 | `g`, `gg`, `1G` | Top · `G` bottom · `40G` line 40 |
 | `3j`, `2ctrl+d`, `3Space` | Count prefixes work on `j k Space b ctrl+d ctrl+u` |
 | `/` `?` `n` `N` | Search forward / backward, next / previous match |
-| `a` | Ask a follow-up question without leaving the pager (quotes the `V` selection when one is active) |
-| `A` | Ask a follow-up quoting the selection, else the clipboard (copy the text first — dragging in the pager copies it) |
+| `a` | Ask a follow-up question without leaving the pager (quotes the `V` selection when one is active, otherwise quotes nothing) |
+| `A` | Ask a follow-up quoting the clipboard only (copy the text first — dragging in the pager copies it) |
 | `V` | Start/stop a line selection; `j`/`k`, paging and `G` move its end · `y` copies it as a blockquote |
 | `e` | Expand the question header to the full question · `Esc` collapses it again |
 | `c` | Copy the current page to the clipboard |
@@ -125,7 +125,8 @@ directly, so a follow-up asked from it can move the leaf too — a shortcut cont
 
 ### Quoting the clipboard with `A`
 
-Copy (or drag-select) the text you want to ask about, then press `A` instead of `a`. The
+Copy (or drag-select) the text you want to ask about, then press `A` instead of `a`. `A`
+reads the clipboard only and ignores any `V` selection. The
 clipboard is turned into a Markdown blockquote, shown in the help line (`Quoting: ...`) so
 you can see what will be quoted, and sent above whatever you type:
 

@@ -266,7 +266,7 @@ test("V selects rendered lines; a quotes the selection and Esc cancels it instea
 	expect((pager as unknown as { scroll: number }).scroll).toBe(1);
 });
 
-test("A with a V selection quotes the selection, not the clipboard", () => {
+test("A quotes the clipboard even with a V selection; a quotes only the selection", () => {
 	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
 	const sent: string[] = [];
 	const pager = new LatestOutputPager(
@@ -288,8 +288,14 @@ test("A with a V selection quotes the selection, not the clipboard", () => {
 	pager.handleInput("A");
 	pager.handleInput("\r");
 	expect(sent.length).toBe(1);
-	expect(sent[0]).toContain("> alpha");
-	expect(sent[0]).not.toContain("stale clipboard");
+	expect(sent[0]).toBe("> stale clipboard");
+
+	// "a" with no selection asks unquoted.
+	pager.render(120);
+	pager.handleInput("a");
+	pager.handleInput("plain");
+	pager.handleInput("\r");
+	expect(sent[1]).toBe("plain");
 });
 
 test("switching pages clears the V selection", () => {

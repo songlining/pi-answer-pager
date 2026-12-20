@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 - 2026-12-21
+
+- `a` asks quoting the `V` line selection when one is active, and quotes nothing
+  otherwise (it no longer falls back to the clipboard).
+- `A` asks quoting the clipboard only: a `V` selection is ignored, and an empty
+  clipboard still reports it instead of opening the input.
+
 ## 0.6.0 - 2026-12-19
 
 - Renamed from `pi-latest-output-pager` to `pi-answer-pager`: the package pages
