@@ -343,6 +343,54 @@ test("a quotes the mouse text selection, and the V selection wins over it", () =
 	expect(sent[2]).toBe("why?");
 });
 
+test("a consumes the mouse selection; whitespace only reports it instead of opening the input", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	let mouseSelection: string | undefined;
+	let resets = 0;
+	const pager = new LatestOutputPager(
+		() => 20,
+		[
+			{ title: "01. first", getText: () => "alpha\n\nbeta" },
+			{ title: "02. second", getText: () => "second page" },
+		],
+		0,
+		theme,
+		() => {},
+		async () => undefined,
+		() => {},
+		() => ({ ok: true, text: "stale clipboard" }),
+		() => ({ ok: true, command: "test" }),
+		() => mouseSelection,
+		() => {
+			resets++;
+			mouseSelection = undefined;
+		},
+	);
+	// The constructor's first page load clears any selection too.
+	resets = 0;
+	mouseSelection = "dragged";
+
+	pager.render(120);
+	pager.handleInput("a");
+	expect(resets).toBe(1);
+	expect(mouseSelection).toBeUndefined();
+	expect(pager.render(120).join("\n")).toContain("Quoting: dragged");
+	pager.handleInput("\x1b"); // Esc closes the ask without sending
+
+	// A page switch drops the screen selection, whose rows no longer match.
+	mouseSelection = "stale";
+	pager.handleInput("\x1b[C"); // right arrow
+	expect(resets).toBe(2);
+
+	// A whitespace-only drag reads as a selection but quotes to nothing.
+	mouseSelection = "  \n\t";
+	pager.handleInput("a");
+	expect(resets).toBe(3);
+	const rendered = pager.render(120).join("\n");
+	expect(rendered).toContain("Selection is empty");
+	expect(rendered).not.toContain("Ask a follow-up");
+});
+
 test("switching pages clears the V selection", () => {
 	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
 	const sent: string[] = [];
@@ -799,6 +847,55 @@ function fakePi() {
 		order,
 	};
 }
+
+test("wiring: a quotes the fullscreen mouse selection and consumes it", async () => {
+	const { pi, events, commands, sent } = fakePi();
+	latestOutputPager(pi as unknown as ExtensionAPI);
+	await events.get("agent_end")!(
+		{ messages: [{ role: "assistant", content: "drag text here" }] },
+		{ sessionManager: { getBranch: () => [] }, ui: { notify: () => {} }, isIdle: () => true, mode: "tui", cwd: "/tmp" },
+	);
+
+	let selection: string | undefined;
+	let resets = 0;
+	let component: { render(width: number): string[]; handleInput(data: string): void } | undefined;
+	const tui = {
+		terminal: { rows: 20 },
+		requestRender: () => {},
+		hasActiveSelection: () => selection !== undefined,
+		getActiveSelectionText: () => selection,
+		resetTextSelection: () => {
+			resets++;
+			selection = undefined;
+		},
+	};
+	await commands.get("latest-output")!("", {
+		mode: "tui",
+		cwd: "/tmp",
+		model: { id: "m" },
+		isIdle: () => true,
+		ui: {
+			notify: () => {},
+			setStatus: () => {},
+			setWidget: () => {},
+			custom: async (factory: (...args: unknown[]) => unknown) => {
+				const fakeTheme = { fg: (_style: string, value: string) => value };
+				component = factory(tui, fakeTheme, {}, () => {}) as typeof component;
+				return undefined;
+			},
+		},
+		sessionManager: { getSessionFile: () => undefined, getBranch: () => [], getLeafId: () => null },
+	});
+	component!.render(120);
+	resets = 0;
+	selection = "drag text here";
+	component!.handleInput("a");
+	expect(component!.render(120).join("\n")).toContain("Quoting: drag text here");
+	expect(resets).toBe(1);
+	expect(selection).toBeUndefined();
+	component!.handleInput("\r");
+	expect(sent).toEqual([{ text: "> drag text here", options: undefined }]);
+});
 
 test("wiring: the typed question reaches pi.sendUserMessage, idle or streaming", async () => {
 	const { pi, events, commands, sent } = fakePi();

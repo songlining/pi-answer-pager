@@ -4,6 +4,9 @@
 
 - `a` also quotes a mouse text selection in fullscreen mode (the renderer's active
   selection), not only the `V` keyboard selection. `A` still reads the clipboard only.
+- The mouse selection is dropped after `a` consumes it and on page switch or resize, so
+  stale screen rows cannot be quoted, and a whitespace-only selection reports it instead
+  of opening the input unquoted.
 
 ## 0.7.0 - 2026-12-21
 

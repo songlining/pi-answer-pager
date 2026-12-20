@@ -803,6 +803,7 @@ export class LatestOutputPager implements Component {
 		private readonly writeClipboard: (text: string) => { ok: true; command: string } | { ok: false; error: string } = copyTextToClipboard,
 		// The fullscreen TUI's own mouse selection, which the pager cannot see otherwise.
 		private readonly readSelection: () => string | undefined = () => undefined,
+		private readonly resetSelection: () => void = () => {},
 	) {
 		this.index = Math.max(0, Math.min(initialIndex, pages.length - 1));
 		this.askInput.onSubmit = (value) => this.sendQuestion(value);
@@ -975,7 +976,25 @@ export class LatestOutputPager implements Component {
 					return;
 				}
 			} else {
-				quote = this.selectionQuote() ?? this.mouseSelectionQuote();
+				// The screen selection's coordinates go stale as soon as the view
+				// scrolls or a page swaps under it, so consume it at once.
+				let hadSelection = false;
+				if (this.selectAnchor !== undefined) {
+					hadSelection = true;
+					quote = this.selectionQuote();
+				} else {
+					const text = this.readSelection();
+					if (text) {
+						hadSelection = true;
+						quote = formatClipboardQuote(text) || undefined;
+						this.resetSelection();
+					}
+				}
+				if (hadSelection && !quote) {
+					this.helpStatus = "Selection is empty";
+					this.invalidate();
+					return;
+				}
 			}
 			this.selectAnchor = undefined;
 			this.selectCursor = undefined;
@@ -1152,11 +1171,6 @@ export class LatestOutputPager implements Component {
 		return formatClipboardQuote(text) || undefined;
 	}
 
-	private mouseSelectionQuote(): string | undefined {
-		const text = this.readSelection();
-		return text ? formatClipboardQuote(text) || undefined : undefined;
-	}
-
 	private applySelectionBg(line: string): string {
 		const theme = this.theme as { bg?: (style: string, value: string) => string };
 		return typeof theme.bg === "function" ? theme.bg.call(this.theme, "selectedBg", line) : `\x1b[7m${line}\x1b[27m`;
@@ -1229,6 +1243,7 @@ export class LatestOutputPager implements Component {
 		if (this.lastInnerWidth !== undefined && this.lastInnerWidth !== innerWidth) {
 			this.selectAnchor = undefined;
 			this.selectCursor = undefined;
+			this.resetSelection();
 		}
 		this.lastInnerWidth = innerWidth;
 
@@ -1355,6 +1370,7 @@ export class LatestOutputPager implements Component {
 		this.helpStatus = undefined;
 		this.selectAnchor = undefined;
 		this.selectCursor = undefined;
+		this.resetSelection();
 		this.cachedMarkdownLines = undefined;
 		try {
 			const text = this.pages[this.index].getText();
@@ -1416,11 +1432,15 @@ export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initi
 			const renderer = tui as unknown as {
 				hasActiveSelection?: () => boolean;
 				getActiveSelectionText?: () => string | undefined;
+				resetTextSelection?: () => void;
 			};
 			const readSelection = () =>
 				renderer.hasActiveSelection?.() && typeof renderer.getActiveSelectionText === "function"
 					? renderer.getActiveSelectionText()
 					: undefined;
+			const resetSelection = () => {
+				if (typeof renderer.resetTextSelection === "function") renderer.resetTextSelection();
+			};
 			const component = new LatestOutputPager(
 				() => tui.terminal.rows,
 				pages,
@@ -1432,6 +1452,7 @@ export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initi
 				undefined,
 				undefined,
 				readSelection,
+				resetSelection,
 			);
 			// Every pager accepts live inserts: a follow-up asked from inside it, or a
 			// turn that finished while browsing history, becomes the last page.

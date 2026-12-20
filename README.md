@@ -126,9 +126,12 @@ directly, so a follow-up asked from it can move the leaf too — a shortcut cont
 ### Quoting a selection with `a`
 
 `a` quotes whatever is selected in the pager, whether by the keyboard (`V`, then `j`/`k`)
-or with the mouse (drag-select in fullscreen mode, where the pager owns the selection).
-The `V` selection wins when both exist. With nothing selected, `a` opens the input
-unquoted.
+or with the mouse (drag-select in fullscreen mode, where the fullscreen TUI renderer owns
+the selection). The `V` selection wins when both exist. With nothing selected, `a` opens
+the input unquoted. A mouse selection is consumed by `a` and dropped on page switch and
+terminal resize, so its screen rows cannot go stale; a whitespace-only selection reports
+"Selection is empty" instead of opening the input. Dragging a whole line also picks up the
+pager's box border characters.
 
 ### Quoting the clipboard with `A`
 
