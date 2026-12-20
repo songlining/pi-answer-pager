@@ -801,6 +801,8 @@ export class LatestOutputPager implements Component {
 		private readonly requestRender: () => void = () => {},
 		private readonly readClipboard: () => { ok: true; text: string } | { ok: false; error: string } = readClipboardText,
 		private readonly writeClipboard: (text: string) => { ok: true; command: string } | { ok: false; error: string } = copyTextToClipboard,
+		// The fullscreen TUI's own mouse selection, which the pager cannot see otherwise.
+		private readonly readSelection: () => string | undefined = () => undefined,
 	) {
 		this.index = Math.max(0, Math.min(initialIndex, pages.length - 1));
 		this.askInput.onSubmit = (value) => this.sendQuestion(value);
@@ -950,10 +952,11 @@ export class LatestOutputPager implements Component {
 			return;
 		}
 
-		// "a" asks, quoting the "V" selection when one is active and nothing
-		// otherwise. "A" quotes the clipboard only (highlight-copy in the
-		// terminal, then A) — a selection is ignored, and an empty clipboard
-		// reports that instead of opening the input.
+		// "a" asks, quoting the active selection (the "V" keyboard selection, or a
+		// mouse selection in the fullscreen TUI) and nothing when none is active.
+		// "A" quotes the clipboard only (highlight-copy in the terminal, then A)
+		// — a selection is ignored, and an empty clipboard reports that instead
+		// of opening the input.
 		if ((data === "a" || data === "A") && this.ask) {
 			this.pendingCount = "";
 			this.searchStatus = undefined;
@@ -972,7 +975,7 @@ export class LatestOutputPager implements Component {
 					return;
 				}
 			} else {
-				quote = this.selectionQuote();
+				quote = this.selectionQuote() ?? this.mouseSelectionQuote();
 			}
 			this.selectAnchor = undefined;
 			this.selectCursor = undefined;
@@ -1147,6 +1150,11 @@ export class LatestOutputPager implements Component {
 			.map((line) => stripAnsi(line).trimEnd())
 			.join("\n");
 		return formatClipboardQuote(text) || undefined;
+	}
+
+	private mouseSelectionQuote(): string | undefined {
+		const text = this.readSelection();
+		return text ? formatClipboardQuote(text) || undefined : undefined;
 	}
 
 	private applySelectionBg(line: string): string {
@@ -1402,6 +1410,17 @@ export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initi
 	debugLog(`showPager pages=${pages.length} index=${initialIndex}`);
 	try {
 		await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
+			// TuiAltScreen (fullscreen mode) owns the mouse text selection and keeps it
+			// after copy-on-select. getActiveSelectionText is private in its typings
+			// but a plain method at runtime; absent on the main-screen renderer.
+			const renderer = tui as unknown as {
+				hasActiveSelection?: () => boolean;
+				getActiveSelectionText?: () => string | undefined;
+			};
+			const readSelection = () =>
+				renderer.hasActiveSelection?.() && typeof renderer.getActiveSelectionText === "function"
+					? renderer.getActiveSelectionText()
+					: undefined;
 			const component = new LatestOutputPager(
 				() => tui.terminal.rows,
 				pages,
@@ -1410,6 +1429,9 @@ export async function showPager(ctx: ExtensionContext, pages: PagerPage[], initi
 				() => done(undefined),
 				ask,
 				() => tui.requestRender(),
+				undefined,
+				undefined,
+				readSelection,
 			);
 			// Every pager accepts live inserts: a follow-up asked from inside it, or a
 			// turn that finished while browsing history, becomes the last page.

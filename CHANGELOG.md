@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1 - 2026-12-21
+
+- `a` also quotes a mouse text selection in fullscreen mode (the renderer's active
+  selection), not only the `V` keyboard selection. `A` still reads the clipboard only.
+
 ## 0.7.0 - 2026-12-21
 
 - `a` asks quoting the `V` line selection when one is active, and quotes nothing

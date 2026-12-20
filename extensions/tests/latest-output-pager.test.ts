@@ -298,6 +298,51 @@ test("A quotes the clipboard even with a V selection; a quotes only the selectio
 	expect(sent[1]).toBe("plain");
 });
 
+test("a quotes the mouse text selection, and the V selection wins over it", () => {
+	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
+	const sent: string[] = [];
+	let mouseSelection: string | undefined = "line one\nline two";
+	const pager = new LatestOutputPager(
+		() => 20,
+		[{ title: "01. first", getText: () => "alpha\n\nbeta\n\ngamma" }],
+		0,
+		theme,
+		() => {},
+		async (question) => {
+			sent.push(question);
+			return undefined;
+		},
+		() => {},
+		() => ({ ok: true, text: "stale clipboard" }),
+		() => ({ ok: true, command: "test" }),
+		() => mouseSelection,
+	);
+
+	pager.render(120);
+	pager.handleInput("a");
+	expect(pager.render(120).join("\n")).toContain("Quoting: line one");
+	pager.handleInput("\r");
+	expect(sent).toEqual([formatClipboardQuote("line one\nline two")]);
+
+	// The keyboard selection is quoted instead of the mouse selection.
+	pager.render(120);
+	pager.handleInput("V");
+	pager.handleInput("a");
+	expect(pager.render(120).join("\n")).toContain("Quoting: alpha");
+	pager.handleInput("\r");
+	expect(sent.length).toBe(2);
+	expect(sent[1]).toContain("> alpha");
+
+	// No selection at all: the input opens unquoted.
+	mouseSelection = undefined;
+	pager.render(120);
+	pager.handleInput("a");
+	expect(pager.render(120).join("\n")).not.toContain("Quoting:");
+	pager.handleInput("why?");
+	pager.handleInput("\r");
+	expect(sent[2]).toBe("why?");
+});
+
 test("switching pages clears the V selection", () => {
 	const theme = { fg: (_style: string, value: string) => value } as unknown as ConstructorParameters<typeof LatestOutputPager>[3];
 	const sent: string[] = [];
